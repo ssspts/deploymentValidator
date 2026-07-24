@@ -18,6 +18,14 @@
 #           version folder's modification date must match this date for the
 #           folder check to pass. Can also be passed/overridden via
 #           --expected-date on the command line.
+#
+# required_folders: optional list of other folders to check for existence,
+#           beyond the version folder. Each entry is either:
+#             - a plain path string - relative paths are resolved under
+#               apps_folder, absolute/UNC paths are used as-is
+#             - a dict {name: <label>, path: <path>} to give it a friendly
+#               label in the report
+#           All of these must exist for the deployment to pass.
 
 deployments:
   - name: MyApp
@@ -31,6 +39,10 @@ deployments:
       - "ERROR"
       - "Exception"
       - "FAILED"
+    required_folders:
+      - "config"                                    # -> \\serverName\Apps\MyApp\config
+      - name: "Shared assets"
+        path: "\\\\serverName\\Shared\\MyApp\\assets"  # absolute path, used as-is
     # version: "2.4.1"          # optional default, can also be passed via --version
     # expected_mod_date: "2026-07-24"   # optional default, can also be passed via --expected-date
 

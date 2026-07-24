@@ -79,15 +79,29 @@ class FolderCheckResult:
 
 
 @dataclass
+class AdditionalFolderCheckResult:
+    name: Optional[str] = None  # friendly label, e.g. "config" - falls back to checked_path if unset
+    checked_path: Optional[str] = None
+    exists: bool = False
+    error: Optional[str] = None
+
+    @property
+    def passed(self) -> bool:
+        return self.error is None and self.exists
+
+
+@dataclass
 class DeploymentResult:
     name: str
     version: Optional[str]
     log_result: Optional[LogCheckResult] = None
     folder_result: Optional[FolderCheckResult] = None
+    additional_folder_results: list[AdditionalFolderCheckResult] = field(default_factory=list)
 
     @property
     def passed(self) -> bool:
         checks = [c for c in (self.log_result, self.folder_result) if c is not None]
+        checks.extend(self.additional_folder_results)
         return bool(checks) and all(c.passed for c in checks)
 
 
@@ -202,6 +216,44 @@ def check_apps_folder(
     return result
 
 
+def _normalize_folder_specs(folders: Union[list, None]) -> list[tuple[Optional[str], str]]:
+    """
+    Normalizes `required_folders` config entries into (label, path) pairs.
+    Each entry can be a plain path string, or a dict {"name": ..., "path": ...}
+    to give the folder a friendly label in the report.
+    """
+    specs = []
+    for entry in folders or []:
+        if isinstance(entry, str):
+            specs.append((None, entry))
+        elif isinstance(entry, dict):
+            specs.append((entry.get("name"), entry["path"]))
+        else:
+            raise ValueError(f"Invalid required_folders entry: {entry!r}")
+    return specs
+
+
+def check_additional_folders(apps_folder: str, folders: Union[list, None]) -> list[AdditionalFolderCheckResult]:
+    """
+    Checks that each folder in `folders` exists. Each entry is either a plain
+    path string or a dict {"name": ..., "path": ...}. A relative path is
+    resolved under `apps_folder`; an absolute/UNC path is used as-is - so you
+    can check e.g. a "config" or "bin" subfolder next to the version folder,
+    or an entirely separate path elsewhere on the server.
+    """
+    results = []
+    for label, path in _normalize_folder_specs(folders):
+        result = AdditionalFolderCheckResult(name=label)
+        target = path if os.path.isabs(path) else os.path.join(apps_folder, path)
+        result.checked_path = target
+        try:
+            result.exists = os.path.isdir(target)
+        except OSError as e:
+            result.error = f"Could not check folder: {e}"
+        results.append(result)
+    return results
+
+
 def validate_deployment(
     deployment_cfg: dict,
     version: Optional[str] = None,
@@ -232,6 +284,10 @@ def validate_deployment(
             version,
             expected_date=expected_date or deployment_cfg.get("expected_mod_date"),
         )
+
+    required_folders = deployment_cfg.get("required_folders")
+    if apps_folder and required_folders:
+        result.additional_folder_results = check_additional_folders(apps_folder, required_folders)
 
     return result
 
@@ -275,6 +331,14 @@ def format_report(results: list[DeploymentResult]) -> str:
                     lines.append(f"       parent folder ({fr.parent_folder}) contains {len(fr.parent_contents)} item(s):")
                     for item in fr.parent_contents:
                         lines.append(f"         - {item}")
+
+        for afr in r.additional_folder_results:
+            label = afr.name or afr.checked_path
+            if afr.error:
+                lines.append(f"   Folder check [{label}]: ERROR - {afr.error}")
+            else:
+                mark = "OK" if afr.exists else "MISSING"
+                lines.append(f"   Folder check [{label}]: {mark} - {afr.checked_path}")
 
     lines.append("\n" + "=" * 60)
     passed = sum(1 for r in results if r.passed)
@@ -345,6 +409,17 @@ def format_html_report(results: list[DeploymentResult]) -> str:
                     body.append("</ul></div>")
                 body.append("</div>")
                 sections.append("".join(body))
+
+        for afr in r.additional_folder_results:
+            label = esc(afr.name or afr.checked_path)
+            if afr.error:
+                sections.append(f"<div class='check err'><strong>Folder check [{label}]: ERROR</strong> - {esc(afr.error)}</div>")
+            else:
+                mark = "OK" if afr.exists else "MISSING"
+                mark_class = "ok" if afr.exists else "missing"
+                sections.append(
+                    f"<div class='check'><strong>Folder check [{label}]: <span class='{mark_class}'>{mark}</span></strong> - <code>{esc(afr.checked_path)}</code></div>"
+                )
 
         rows.append(f"""
         <section class="card {status_class}">
