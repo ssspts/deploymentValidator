@@ -5,6 +5,8 @@ Usage:
     python main.py --version 2.4.1                # validate all deployments in config.yaml
     python main.py --deployment MyApp --version 2.4.1   # validate one deployment
     python main.py --config custom_config.yaml --version 2.4.1
+    python main.py --version 2.4.1 --expected-date 2026-07-24   # also check folder mod date
+    python main.py --version 2.4.1 --html report.html           # also write an HTML report
     python main.py --list                          # show configured deployment names
 
 Exit code is 0 if all checked deployments passed, 1 otherwise.
@@ -15,7 +17,7 @@ import sys
 
 import yaml
 
-from validator import validate_deployment, format_report
+from validator import validate_deployment, format_report, format_html_report
 
 
 def load_config(path: str) -> dict:
@@ -28,6 +30,12 @@ def main() -> int:
     parser.add_argument("--config", default="config.yaml", help="Path to config file (default: config.yaml)")
     parser.add_argument("--deployment", help="Name of a single deployment to check (default: all in config)")
     parser.add_argument("--version", help="Version number to look for under the Apps folder")
+    parser.add_argument(
+        "--expected-date",
+        help="Expected modification date (YYYY-MM-DD, time ignored) of the version folder. "
+             "Overrides expected_mod_date in config.yaml if given.",
+    )
+    parser.add_argument("--html", help="Path to write an HTML report to, for sharing with stakeholders")
     parser.add_argument("--list", action="store_true", help="List configured deployment names and exit")
     args = parser.parse_args()
 
@@ -55,9 +63,17 @@ def main() -> int:
         print(f"No deployments configured in {args.config}")
         return 1
 
-    results = [validate_deployment(d, version=args.version) for d in deployments]
+    results = [
+        validate_deployment(d, version=args.version, expected_date=args.expected_date)
+        for d in deployments
+    ]
 
     print(format_report(results))
+
+    if args.html:
+        with open(args.html, "w", encoding="utf-8") as f:
+            f.write(format_html_report(results))
+        print(f"\nHTML report written to {args.html}")
 
     return 0 if all(r.passed for r in results) else 1
 

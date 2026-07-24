@@ -2,9 +2,13 @@
 
 Checks two things after a deployment, so you don't have to do it by hand:
 
-1. **Logs** - the log file contains a success line, with no error lines after it.
+1. **Logs** - the log file contains a success line (one of possibly several
+   configured success patterns), with none of the configured error patterns
+   showing up after it.
 2. **Apps folder** - a subfolder named after the version number exists under
-   the deployment's Apps folder on `\\serverName`.
+   the deployment's Apps folder on `\\serverName`, optionally with its
+   modification date (day only) matching an expected date. The contents of
+   the Apps folder itself are also captured as extra info in the report.
 
 ## Setup
 
@@ -22,6 +26,8 @@ for details.
 ```
 python main.py --version 2.4.1
 python main.py --deployment MyApp --version 2.4.1
+python main.py --version 2.4.1 --expected-date 2026-07-24
+python main.py --version 2.4.1 --html report.html
 python main.py --list
 ```
 
@@ -32,5 +38,19 @@ unreachable (e.g. not connected to VPN / `\\serverName` not reachable).
 
 - `log_path` can point to a specific file, or a folder - if it's a folder,
   the newest `*.log` file inside is used.
-- `success_pattern` / `error_patterns` are regex, case-insensitive.
+- `success_pattern` / `error_patterns` are regex, case-insensitive, and each
+  can be a single string or a list of strings - use a list to match multiple
+  possible success/failure phrasings.
 - The folder check looks for an exact match: `apps_folder/<version>`.
+- `--expected-date YYYY-MM-DD` (or `expected_mod_date` in config.yaml)
+  validates the version folder's modification date (day only, time is
+  ignored) against that date.
+- The Apps folder's contents (the parent folder where the version-folder
+  check runs) are listed in every report as additional context, regardless
+  of pass/fail.
+
+## HTML report
+
+Pass `--html report.html` to also write a self-contained HTML report (no
+external assets, opens/attaches/emails cleanly) alongside the console
+output - handy for sharing results with stakeholders.

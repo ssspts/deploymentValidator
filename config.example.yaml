@@ -3,23 +3,36 @@
 # apps_folder: the folder that should contain a subfolder named after the
 #              version number after a deployment, e.g.
 #              \\serverName\Apps\MyApp\2.4.1
+#              The contents of apps_folder itself are listed in the report
+#              as extra info.
 #
 # log_path: either a specific log file, or a directory - if it's a
 #           directory, the script picks the most recently modified *.log
 #           file inside it.
 #
-# success_pattern / error_patterns: regex, case-insensitive.
+# success_pattern / error_patterns: regex, case-insensitive. Each can be a
+#           single string or a list of strings - a list means "any of
+#           these count", so you can cover multiple success/failure phrasings.
+#
+# expected_mod_date: optional "YYYY-MM-DD" (time ignored) - if set, the
+#           version folder's modification date must match this date for the
+#           folder check to pass. Can also be passed/overridden via
+#           --expected-date on the command line.
 
 deployments:
   - name: MyApp
     apps_folder: "\\\\serverName\\Apps\\MyApp"
     log_path: "\\\\serverName\\Logs\\MyApp\\deploy.log"
-    success_pattern: "Deployment completed successfully"
+    success_pattern:
+      - "Deployment completed successfully"
+      - "Build succeeded"
+      - "All tests passed"
     error_patterns:
       - "ERROR"
       - "Exception"
       - "FAILED"
-    # version: "2.4.1"   # optional default, can also be passed via --version
+    # version: "2.4.1"          # optional default, can also be passed via --version
+    # expected_mod_date: "2026-07-24"   # optional default, can also be passed via --expected-date
 
   - name: AnotherApp
     apps_folder: "\\\\serverName\\Apps\\AnotherApp"

@@ -2,11 +2,16 @@
 Core validation logic for deployment checks.
 
 Two checks are performed per deployment:
-  1. Log check   - does the deployment's log file contain a "success" line,
-                   with no error patterns showing up after it?
+  1. Log check   - does the deployment's log file contain any of the
+                   "success" patterns, with none of the "error" patterns
+                   showing up after it? Both success and error patterns can
+                   be a single regex string or a list of them.
   2. Folder check - does a folder named after the expected version number
                    exist under the deployment's Apps folder?
                    e.g. \\\\serverName\\Apps\\MyApp\\2.4.1
+                   Its modification date (day only, not time) can optionally
+                   be validated against an expected date. The contents of
+                   the parent Apps folder are also captured as extra info.
 """
 
 from __future__ import annotations
@@ -15,8 +20,28 @@ import glob
 import os
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
-from typing import Optional
+from datetime import date, datetime
+from typing import Optional, Union
+
+
+def _as_pattern_list(patterns: Union[str, list[str], None]) -> list[str]:
+    """Normalizes a single regex string or a list of them into a list."""
+    if not patterns:
+        return []
+    if isinstance(patterns, str):
+        return [patterns]
+    return list(patterns)
+
+
+def _parse_date(value: Union[str, date, None]) -> Optional[date]:
+    """Parses a "YYYY-MM-DD" string into a date. Accepts a date object as-is."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    return datetime.strptime(str(value), "%Y-%m-%d").date()
 
 
 @dataclass
@@ -24,6 +49,7 @@ class LogCheckResult:
     checked_path: Optional[str] = None
     success_found: bool = False
     success_line: Optional[str] = None
+    matched_success_pattern: Optional[str] = None
     errors_after_success: list[str] = field(default_factory=list)
     error: Optional[str] = None  # set if the check itself couldn't run (e.g. path unreachable)
 
@@ -36,11 +62,20 @@ class LogCheckResult:
 class FolderCheckResult:
     checked_path: Optional[str] = None
     version_folder_found: bool = False
+    modified_date: Optional[date] = None
+    expected_date: Optional[date] = None
+    date_matches: Optional[bool] = None  # None means no expected date was given, so not checked
+    parent_folder: Optional[str] = None
+    parent_contents: list[str] = field(default_factory=list)
     error: Optional[str] = None
 
     @property
     def passed(self) -> bool:
-        return self.error is None and self.version_folder_found
+        if self.error is not None or not self.version_folder_found:
+            return False
+        if self.expected_date is not None and not self.date_matches:
+            return False
+        return True
 
 
 @dataclass
@@ -69,11 +104,17 @@ def _resolve_log_file(log_path: str) -> str:
     return log_path
 
 
-def check_log(log_path: str, success_pattern: str, error_patterns: list[str]) -> LogCheckResult:
+def check_log(
+    log_path: str,
+    success_pattern: Union[str, list[str]],
+    error_patterns: Union[str, list[str]],
+) -> LogCheckResult:
     """
-    Reads the log file and looks for `success_pattern` (regex, case-insensitive).
-    Any of `error_patterns` (regex, case-insensitive) found on lines AFTER the
-    success line count as failures (e.g. crash right after startup).
+    Reads the log file and looks for any of `success_pattern` (regex,
+    case-insensitive - pass a list to match multiple possible "success"
+    phrasings). Any of `error_patterns` (regex, case-insensitive - also a
+    list, for multiple possible "failure" phrasings) found on lines AFTER
+    the success line count as failures (e.g. crash right after startup).
     """
     result = LogCheckResult()
     try:
@@ -83,15 +124,20 @@ def check_log(log_path: str, success_pattern: str, error_patterns: list[str]) ->
         with open(resolved_path, "r", encoding="utf-8", errors="replace") as f:
             lines = f.readlines()
 
-        success_re = re.compile(success_pattern, re.IGNORECASE)
-        error_res = [re.compile(p, re.IGNORECASE) for p in error_patterns]
+        success_patterns = _as_pattern_list(success_pattern)
+        success_res = [(p, re.compile(p, re.IGNORECASE)) for p in success_patterns]
+        error_res = [re.compile(p, re.IGNORECASE) for p in _as_pattern_list(error_patterns)]
 
         success_idx = None
         for i, line in enumerate(lines):
-            if success_re.search(line):
-                success_idx = i
-                result.success_found = True
-                result.success_line = line.strip()
+            for pattern_str, sr in success_res:
+                if sr.search(line):
+                    success_idx = i
+                    result.success_found = True
+                    result.success_line = line.strip()
+                    result.matched_success_pattern = pattern_str
+                    break
+            if success_idx is not None:
                 break
 
         if success_idx is not None:
@@ -110,22 +156,43 @@ def check_log(log_path: str, success_pattern: str, error_patterns: list[str]) ->
     return result
 
 
-def check_apps_folder(apps_folder: str, version: str) -> FolderCheckResult:
+def check_apps_folder(
+    apps_folder: str,
+    version: str,
+    expected_date: Union[str, date, None] = None,
+) -> FolderCheckResult:
     """
     Checks whether a subfolder named exactly `version` exists directly under
     `apps_folder`, e.g. apps_folder=\\\\server\\Apps\\MyApp, version=2.4.1
     -> looks for \\\\server\\Apps\\MyApp\\2.4.1
+
+    If `expected_date` is given ("YYYY-MM-DD" or a date), the version
+    folder's modification date (day only, time is ignored) is compared
+    against it. The contents of `apps_folder` itself (the parent folder
+    where the check runs) are captured as extra info for the report.
     """
     result = FolderCheckResult()
     target = os.path.join(apps_folder, version)
     result.checked_path = target
+    result.parent_folder = apps_folder
+    result.expected_date = _parse_date(expected_date)
 
     try:
         if not os.path.isdir(apps_folder):
             result.error = f"Apps folder not found or unreachable: {apps_folder}"
             return result
 
+        try:
+            result.parent_contents = sorted(os.listdir(apps_folder))
+        except OSError:
+            pass  # listing is supplementary info only; don't fail the check over it
+
         result.version_folder_found = os.path.isdir(target)
+
+        if result.version_folder_found:
+            result.modified_date = datetime.fromtimestamp(os.path.getmtime(target)).date()
+            if result.expected_date is not None:
+                result.date_matches = result.modified_date == result.expected_date
 
     except PermissionError as e:
         result.error = f"Permission denied accessing apps folder: {e}"
@@ -135,10 +202,16 @@ def check_apps_folder(apps_folder: str, version: str) -> FolderCheckResult:
     return result
 
 
-def validate_deployment(deployment_cfg: dict, version: Optional[str] = None) -> DeploymentResult:
+def validate_deployment(
+    deployment_cfg: dict,
+    version: Optional[str] = None,
+    expected_date: Union[str, date, None] = None,
+) -> DeploymentResult:
     """
     Runs whichever checks are configured/applicable for a single deployment entry.
     `version` overrides deployment_cfg.get("version") if provided.
+    `expected_date` (day only, "YYYY-MM-DD") overrides deployment_cfg.get("expected_mod_date")
+    if provided, and is validated against the version folder's modification date.
     """
     name = deployment_cfg["name"]
     version = version or deployment_cfg.get("version")
@@ -154,7 +227,11 @@ def validate_deployment(deployment_cfg: dict, version: Optional[str] = None) -> 
 
     apps_folder = deployment_cfg.get("apps_folder")
     if apps_folder and version:
-        result.folder_result = check_apps_folder(apps_folder, version)
+        result.folder_result = check_apps_folder(
+            apps_folder,
+            version,
+            expected_date=expected_date or deployment_cfg.get("expected_mod_date"),
+        )
 
     return result
 
@@ -176,7 +253,7 @@ def format_report(results: list[DeploymentResult]) -> str:
                 mark = "OK" if lr.success_found else "MISSING"
                 lines.append(f"   Log check   : {mark} - checked {lr.checked_path}")
                 if lr.success_found:
-                    lines.append(f"       matched: \"{lr.success_line}\"")
+                    lines.append(f"       matched pattern \"{lr.matched_success_pattern}\": \"{lr.success_line}\"")
                 if lr.errors_after_success:
                     lines.append(f"       {len(lr.errors_after_success)} error line(s) found after success:")
                     for e in lr.errors_after_success[:5]:
@@ -189,9 +266,131 @@ def format_report(results: list[DeploymentResult]) -> str:
             else:
                 mark = "OK" if fr.version_folder_found else "MISSING"
                 lines.append(f"   Folder check: {mark} - {fr.checked_path}")
+                if fr.modified_date:
+                    lines.append(f"       modified on: {fr.modified_date}")
+                    if fr.expected_date is not None:
+                        date_mark = "MATCH" if fr.date_matches else "MISMATCH"
+                        lines.append(f"       expected on: {fr.expected_date} [{date_mark}]")
+                if fr.parent_contents:
+                    lines.append(f"       parent folder ({fr.parent_folder}) contains {len(fr.parent_contents)} item(s):")
+                    for item in fr.parent_contents:
+                        lines.append(f"         - {item}")
 
     lines.append("\n" + "=" * 60)
     passed = sum(1 for r in results if r.passed)
     lines.append(f"Summary: {passed}/{len(results)} deployment(s) passed")
 
     return "\n".join(lines)
+
+
+def format_html_report(results: list[DeploymentResult]) -> str:
+    """
+    Renders the same information as `format_report` as a self-contained HTML
+    page (inline CSS, no external assets) suitable for emailing or sharing
+    with stakeholders.
+    """
+    import html as _html
+
+    def esc(value: object) -> str:
+        return _html.escape(str(value)) if value is not None else ""
+
+    passed_count = sum(1 for r in results if r.passed)
+    total = len(results)
+    overall_ok = passed_count == total and total > 0
+
+    rows = []
+    for r in results:
+        status = "PASS" if r.passed else "FAIL"
+        status_class = "pass" if r.passed else "fail"
+        version_html = f" <span class='version'>(version {esc(r.version)})</span>" if r.version else ""
+
+        sections = []
+
+        if r.log_result:
+            lr = r.log_result
+            if lr.error:
+                sections.append(f"<div class='check err'><strong>Log check: ERROR</strong> - {esc(lr.error)}</div>")
+            else:
+                mark = "OK" if lr.success_found else "MISSING"
+                mark_class = "ok" if lr.success_found else "missing"
+                body = [f"<div class='check'><strong>Log check: <span class='{mark_class}'>{mark}</span></strong> - checked <code>{esc(lr.checked_path)}</code>"]
+                if lr.success_found:
+                    body.append(f"<div class='detail'>matched pattern <code>{esc(lr.matched_success_pattern)}</code>: \"{esc(lr.success_line)}\"</div>")
+                if lr.errors_after_success:
+                    body.append(f"<div class='detail err-text'>{len(lr.errors_after_success)} error line(s) found after success:<ul>")
+                    for e in lr.errors_after_success[:5]:
+                        body.append(f"<li>{esc(e)}</li>")
+                    body.append("</ul></div>")
+                body.append("</div>")
+                sections.append("".join(body))
+
+        if r.folder_result:
+            fr = r.folder_result
+            if fr.error:
+                sections.append(f"<div class='check err'><strong>Folder check: ERROR</strong> - {esc(fr.error)}</div>")
+            else:
+                mark = "OK" if fr.version_folder_found else "MISSING"
+                mark_class = "ok" if fr.version_folder_found else "missing"
+                body = [f"<div class='check'><strong>Folder check: <span class='{mark_class}'>{mark}</span></strong> - <code>{esc(fr.checked_path)}</code>"]
+                if fr.modified_date:
+                    body.append(f"<div class='detail'>modified on: {esc(fr.modified_date)}</div>")
+                    if fr.expected_date is not None:
+                        date_class = "ok" if fr.date_matches else "missing"
+                        date_mark = "MATCH" if fr.date_matches else "MISMATCH"
+                        body.append(f"<div class='detail'>expected on: {esc(fr.expected_date)} - <span class='{date_class}'>{date_mark}</span></div>")
+                if fr.parent_contents:
+                    body.append(f"<div class='detail'><em>Parent folder contents ({esc(fr.parent_folder)}, {len(fr.parent_contents)} item(s)):</em><ul class='parent-list'>")
+                    for item in fr.parent_contents:
+                        body.append(f"<li>{esc(item)}</li>")
+                    body.append("</ul></div>")
+                body.append("</div>")
+                sections.append("".join(body))
+
+        rows.append(f"""
+        <section class="card {status_class}">
+          <h2><span class="badge {status_class}">{status}</span> {esc(r.name)}{version_html}</h2>
+          {''.join(sections)}
+        </section>""")
+
+    generated_at = f"{datetime.now():%Y-%m-%d %H:%M:%S}"
+
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Deployment Validation Report - {esc(generated_at)}</title>
+<style>
+  body {{ font-family: -apple-system, Segoe UI, Roboto, Arial, sans-serif; background: #f4f5f7; color: #1f2328; margin: 0; padding: 2rem; }}
+  h1 {{ font-size: 1.4rem; margin-bottom: 0.25rem; }}
+  .meta {{ color: #57606a; margin-bottom: 1.5rem; }}
+  .summary {{ display: inline-block; padding: 0.5rem 1rem; border-radius: 6px; font-weight: 600; margin-bottom: 1.5rem; }}
+  .summary.pass {{ background: #dafbe1; color: #116329; }}
+  .summary.fail {{ background: #ffebe9; color: #82071e; }}
+  .card {{ background: #fff; border: 1px solid #d0d7de; border-left: 5px solid #d0d7de; border-radius: 8px; padding: 1rem 1.25rem; margin-bottom: 1rem; }}
+  .card.pass {{ border-left-color: #1a7f37; }}
+  .card.fail {{ border-left-color: #cf222e; }}
+  .card h2 {{ font-size: 1.05rem; margin: 0 0 0.75rem 0; }}
+  .badge {{ display: inline-block; font-size: 0.75rem; font-weight: 700; padding: 0.15rem 0.5rem; border-radius: 4px; margin-right: 0.5rem; vertical-align: middle; }}
+  .badge.pass {{ background: #1a7f37; color: #fff; }}
+  .badge.fail {{ background: #cf222e; color: #fff; }}
+  .version {{ color: #57606a; font-weight: 400; font-size: 0.9rem; }}
+  .check {{ margin: 0.5rem 0; padding-bottom: 0.5rem; border-bottom: 1px solid #eaeef2; }}
+  .check:last-child {{ border-bottom: none; }}
+  .check.err {{ color: #82071e; }}
+  .detail {{ margin: 0.25rem 0 0 1rem; font-size: 0.9rem; color: #424a53; }}
+  .err-text {{ color: #82071e; }}
+  .ok {{ color: #1a7f37; font-weight: 700; }}
+  .missing {{ color: #cf222e; font-weight: 700; }}
+  code {{ background: #f6f8fa; padding: 0.1rem 0.35rem; border-radius: 4px; font-size: 0.85rem; }}
+  ul {{ margin: 0.25rem 0; padding-left: 1.25rem; }}
+  ul.parent-list {{ max-height: 10rem; overflow-y: auto; }}
+</style>
+</head>
+<body>
+  <h1>Deployment Validation Report</h1>
+  <div class="meta">Generated {esc(generated_at)}</div>
+  <div class="summary {'pass' if overall_ok else 'fail'}">{passed_count}/{total} deployment(s) passed</div>
+  {''.join(rows)}
+</body>
+</html>
+"""
