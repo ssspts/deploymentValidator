@@ -9,9 +9,11 @@ Checks two things after a deployment, so you don't have to do it by hand:
    the deployment's Apps folder on `\\serverName`, optionally with its
    modification date (day only) matching an expected date. The contents of
    the Apps folder itself are also captured as extra info in the report.
-3. **Other required folders** (optional) - any additional folders you list
-   under `required_folders` (e.g. a `config` or `bin` subfolder, or a
-   completely separate shared path) are checked for existence too.
+3. **Other required files/folders** (optional) - any additional paths you
+   list under `required_paths` (e.g. a `config` subfolder, a `version.txt`
+   marker file, or a completely separate shared path) are checked for
+   existence too, optionally enforcing whether each must specifically be a
+   file or a folder.
 
 ## Setup
 
@@ -51,9 +53,10 @@ unreachable (e.g. not connected to VPN / `\\serverName` not reachable).
 - The Apps folder's contents (the parent folder where the version-folder
   check runs) are listed in every report as additional context, regardless
   of pass/fail.
-- `required_folders` checks any number of extra folders per deployment - see
-  `config.example.yaml` for the plain-path and labeled-dict forms. All of
-  them must exist for the deployment to pass.
+- `required_paths` checks any number of extra files/folders per deployment -
+  see `config.example.yaml` for the plain-path and labeled-dict forms
+  (`type: file|folder|any`, default `any`). All of them must exist (and
+  match `type`, if given) for the deployment to pass.
 
 ## HTML report
 

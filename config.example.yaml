@@ -19,13 +19,17 @@
 #           folder check to pass. Can also be passed/overridden via
 #           --expected-date on the command line.
 #
-# required_folders: optional list of other folders to check for existence,
-#           beyond the version folder. Each entry is either:
+# required_paths: optional list of other files/folders to check for
+#           existence, beyond the version folder. Each entry is either:
 #             - a plain path string - relative paths are resolved under
-#               apps_folder, absolute/UNC paths are used as-is
-#             - a dict {name: <label>, path: <path>} to give it a friendly
-#               label in the report
-#           All of these must exist for the deployment to pass.
+#               apps_folder, absolute/UNC paths are used as-is; matches
+#               either a file or a folder
+#             - a dict {name: <label>, path: <path>, type: <file|folder|any>}
+#               to give it a friendly label and/or require it be
+#               specifically a file or a folder (default type: any)
+#           All of these must exist (and match `type`, if given) for the
+#           deployment to pass. (`required_folders` also still works as an
+#           alias, for folder-only checks written before file support.)
 
 deployments:
   - name: MyApp
@@ -39,10 +43,14 @@ deployments:
       - "ERROR"
       - "Exception"
       - "FAILED"
-    required_folders:
-      - "config"                                    # -> \\serverName\Apps\MyApp\config
+    required_paths:
+      - "config"                                    # folder -> \\serverName\Apps\MyApp\config
+      - name: "Version marker file"
+        path: "version.txt"                         # -> \\serverName\Apps\MyApp\version.txt
+        type: "file"
       - name: "Shared assets"
         path: "\\\\serverName\\Shared\\MyApp\\assets"  # absolute path, used as-is
+        type: "folder"
     # version: "2.4.1"          # optional default, can also be passed via --version
     # expected_mod_date: "2026-07-24"   # optional default, can also be passed via --expected-date
 

@@ -12,6 +12,8 @@ Two checks are performed per deployment:
                    Its modification date (day only, not time) can optionally
                    be validated against an expected date. The contents of
                    the parent Apps folder are also captured as extra info.
+  Additionally, any number of extra files/folders can be checked for
+  existence via `required_paths` (files, folders, or "any").
 """
 
 from __future__ import annotations
@@ -79,15 +81,21 @@ class FolderCheckResult:
 
 
 @dataclass
-class AdditionalFolderCheckResult:
+class RequiredPathCheckResult:
     name: Optional[str] = None  # friendly label, e.g. "config" - falls back to checked_path if unset
     checked_path: Optional[str] = None
+    expected_type: str = "any"  # "file", "folder", or "any"
     exists: bool = False
+    actual_type: Optional[str] = None  # "file" or "folder", set when exists is True
     error: Optional[str] = None
 
     @property
     def passed(self) -> bool:
-        return self.error is None and self.exists
+        if self.error is not None or not self.exists:
+            return False
+        if self.expected_type != "any" and self.actual_type != self.expected_type:
+            return False
+        return True
 
 
 @dataclass
@@ -96,12 +104,12 @@ class DeploymentResult:
     version: Optional[str]
     log_result: Optional[LogCheckResult] = None
     folder_result: Optional[FolderCheckResult] = None
-    additional_folder_results: list[AdditionalFolderCheckResult] = field(default_factory=list)
+    required_path_results: list[RequiredPathCheckResult] = field(default_factory=list)
 
     @property
     def passed(self) -> bool:
         checks = [c for c in (self.log_result, self.folder_result) if c is not None]
-        checks.extend(self.additional_folder_results)
+        checks.extend(self.required_path_results)
         return bool(checks) and all(c.passed for c in checks)
 
 
@@ -216,40 +224,50 @@ def check_apps_folder(
     return result
 
 
-def _normalize_folder_specs(folders: Union[list, None]) -> list[tuple[Optional[str], str]]:
+def _normalize_path_specs(paths: Union[list, None]) -> list[tuple[Optional[str], str, str]]:
     """
-    Normalizes `required_folders` config entries into (label, path) pairs.
-    Each entry can be a plain path string, or a dict {"name": ..., "path": ...}
-    to give the folder a friendly label in the report.
+    Normalizes `required_paths` (or legacy `required_folders`) config entries
+    into (label, path, expected_type) triples. Each entry can be a plain path
+    string (expected_type defaults to "any" - exists as either a file or a
+    folder), or a dict {"name": ..., "path": ..., "type": "file"|"folder"|"any"}
+    to give it a friendly label and/or enforce what kind of path it must be.
     """
     specs = []
-    for entry in folders or []:
+    for entry in paths or []:
         if isinstance(entry, str):
-            specs.append((None, entry))
+            specs.append((None, entry, "any"))
         elif isinstance(entry, dict):
-            specs.append((entry.get("name"), entry["path"]))
+            expected_type = entry.get("type", "any")
+            if expected_type not in ("file", "folder", "any"):
+                raise ValueError(f"Invalid type {expected_type!r} in required_paths entry: {entry!r}")
+            specs.append((entry.get("name"), entry["path"], expected_type))
         else:
-            raise ValueError(f"Invalid required_folders entry: {entry!r}")
+            raise ValueError(f"Invalid required_paths entry: {entry!r}")
     return specs
 
 
-def check_additional_folders(apps_folder: str, folders: Union[list, None]) -> list[AdditionalFolderCheckResult]:
+def check_required_paths(apps_folder: str, paths: Union[list, None]) -> list[RequiredPathCheckResult]:
     """
-    Checks that each folder in `folders` exists. Each entry is either a plain
-    path string or a dict {"name": ..., "path": ...}. A relative path is
-    resolved under `apps_folder`; an absolute/UNC path is used as-is - so you
-    can check e.g. a "config" or "bin" subfolder next to the version folder,
-    or an entirely separate path elsewhere on the server.
+    Checks that each path in `paths` exists - as a file, a folder, or either
+    ("any", the default). A relative path is resolved under `apps_folder`; an
+    absolute/UNC path is used as-is - so you can check e.g. a "config"
+    subfolder or a "version.txt" file next to the version folder, or an
+    entirely separate path elsewhere on the server.
     """
     results = []
-    for label, path in _normalize_folder_specs(folders):
-        result = AdditionalFolderCheckResult(name=label)
+    for label, path, expected_type in _normalize_path_specs(paths):
+        result = RequiredPathCheckResult(name=label, expected_type=expected_type)
         target = path if os.path.isabs(path) else os.path.join(apps_folder, path)
         result.checked_path = target
         try:
-            result.exists = os.path.isdir(target)
+            if os.path.isdir(target):
+                result.exists = True
+                result.actual_type = "folder"
+            elif os.path.isfile(target):
+                result.exists = True
+                result.actual_type = "file"
         except OSError as e:
-            result.error = f"Could not check folder: {e}"
+            result.error = f"Could not check path: {e}"
         results.append(result)
     return results
 
@@ -285,9 +303,9 @@ def validate_deployment(
             expected_date=expected_date or deployment_cfg.get("expected_mod_date"),
         )
 
-    required_folders = deployment_cfg.get("required_folders")
-    if apps_folder and required_folders:
-        result.additional_folder_results = check_additional_folders(apps_folder, required_folders)
+    required_paths = deployment_cfg.get("required_paths", []) + deployment_cfg.get("required_folders", [])
+    if apps_folder and required_paths:
+        result.required_path_results = check_required_paths(apps_folder, required_paths)
 
     return result
 
@@ -332,13 +350,19 @@ def format_report(results: list[DeploymentResult]) -> str:
                     for item in fr.parent_contents:
                         lines.append(f"         - {item}")
 
-        for afr in r.additional_folder_results:
-            label = afr.name or afr.checked_path
-            if afr.error:
-                lines.append(f"   Folder check [{label}]: ERROR - {afr.error}")
+        for pr in r.required_path_results:
+            label = pr.name or pr.checked_path
+            if pr.error:
+                lines.append(f"   Path check [{label}]: ERROR - {pr.error}")
+            elif not pr.exists:
+                lines.append(f"   Path check [{label}]: MISSING - {pr.checked_path}")
+            elif pr.expected_type != "any" and pr.actual_type != pr.expected_type:
+                lines.append(
+                    f"   Path check [{label}]: WRONG TYPE - expected {pr.expected_type}, "
+                    f"found {pr.actual_type} at {pr.checked_path}"
+                )
             else:
-                mark = "OK" if afr.exists else "MISSING"
-                lines.append(f"   Folder check [{label}]: {mark} - {afr.checked_path}")
+                lines.append(f"   Path check [{label}]: OK ({pr.actual_type}) - {pr.checked_path}")
 
     lines.append("\n" + "=" * 60)
     passed = sum(1 for r in results if r.passed)
@@ -410,15 +434,22 @@ def format_html_report(results: list[DeploymentResult]) -> str:
                 body.append("</div>")
                 sections.append("".join(body))
 
-        for afr in r.additional_folder_results:
-            label = esc(afr.name or afr.checked_path)
-            if afr.error:
-                sections.append(f"<div class='check err'><strong>Folder check [{label}]: ERROR</strong> - {esc(afr.error)}</div>")
-            else:
-                mark = "OK" if afr.exists else "MISSING"
-                mark_class = "ok" if afr.exists else "missing"
+        for pr in r.required_path_results:
+            label = esc(pr.name or pr.checked_path)
+            if pr.error:
+                sections.append(f"<div class='check err'><strong>Path check [{label}]: ERROR</strong> - {esc(pr.error)}</div>")
+            elif not pr.exists:
                 sections.append(
-                    f"<div class='check'><strong>Folder check [{label}]: <span class='{mark_class}'>{mark}</span></strong> - <code>{esc(afr.checked_path)}</code></div>"
+                    f"<div class='check'><strong>Path check [{label}]: <span class='missing'>MISSING</span></strong> - <code>{esc(pr.checked_path)}</code></div>"
+                )
+            elif pr.expected_type != "any" and pr.actual_type != pr.expected_type:
+                sections.append(
+                    f"<div class='check'><strong>Path check [{label}]: <span class='missing'>WRONG TYPE</span></strong>"
+                    f" - expected {esc(pr.expected_type)}, found {esc(pr.actual_type)} at <code>{esc(pr.checked_path)}</code></div>"
+                )
+            else:
+                sections.append(
+                    f"<div class='check'><strong>Path check [{label}]: <span class='ok'>OK ({esc(pr.actual_type)})</span></strong> - <code>{esc(pr.checked_path)}</code></div>"
                 )
 
         rows.append(f"""
