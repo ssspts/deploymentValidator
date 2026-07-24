@@ -46,6 +46,11 @@
 #           error_patterns, or required_paths/required_folders - e.g. to
 #           check a version-specific log path, or that a backup of the
 #           prior version exists before confirming the upgrade.
+#
+# log_tail_lines: optional (default 20) - number of trailing lines from the
+#           log file to include in the report, for extra context regardless
+#           of pass/fail. Can also be passed/overridden via --tail-lines on
+#           the command line (0 to omit). Shown collapsed in the HTML report.
 
 servers:
   prod1: "SRV-PROD-01"
@@ -78,6 +83,7 @@ deployments:
     # version: "2.4.1"                # optional default, can also be passed via --version
     # previous_version: "2.3.0"       # optional default, can also be passed via --previous-version
     # expected_mod_date: "2026-07-24"   # optional default, can also be passed via --expected-date
+    # log_tail_lines: 20               # optional default, can also be passed via --tail-lines
 
   - name: AnotherApp
     apps_folder: "\\\\serverName\\Apps\\AnotherApp"   # fixed server, no {server} placeholder - works as before

@@ -8,7 +8,8 @@ Checks two things after a deployment, so you don't have to do it by hand:
 2. **Apps folder** - a subfolder named after the version number exists under
    the deployment's Apps folder on `\\serverName`, optionally with its
    modification date (day only) matching an expected date. The contents of
-   the Apps folder itself are also captured as extra info in the report.
+   the version folder itself and of its parent Apps folder are also
+   captured as extra info in the report (collapsible in the HTML report).
 3. **Other required files/folders** (optional) - any additional paths you
    list under `required_paths` (e.g. a `config` subfolder, a `version.txt`
    marker file, or a completely separate shared path) are checked for
@@ -35,6 +36,7 @@ python main.py --version 2.4.1 --expected-date 2026-07-24
 python main.py --version 2.4.1 --html report.html
 python main.py --deployment MyApp --version 2.4.1 --servers prod1,prod2,dr
 python main.py --version 2.4.1 --previous-version 2.3.0
+python main.py --version 2.4.1 --tail-lines 50
 python main.py --list
 ```
 
@@ -52,13 +54,16 @@ unreachable (e.g. not connected to VPN / `\\serverName` not reachable).
 - `--expected-date YYYY-MM-DD` (or `expected_mod_date` in config.yaml)
   validates the version folder's modification date (day only, time is
   ignored) against that date.
-- The Apps folder's contents (the parent folder where the version-folder
-  check runs) are listed in every report as additional context, regardless
-  of pass/fail.
+- Both the version folder's own contents ("current folder") and its parent
+  Apps folder's contents are listed in every report as additional context,
+  regardless of pass/fail - collapsed by default in the HTML report.
 - `required_paths` checks any number of extra files/folders per deployment -
   see `config.example.yaml` for the plain-path and labeled-dict forms
   (`type: file|folder|any`, default `any`). All of them must exist (and
   match `type`, if given) for the deployment to pass.
+- `--tail-lines N` (or `log_tail_lines` in config.yaml, default 20) includes
+  the last N lines of the log in the report regardless of pass/fail, shown
+  collapsed in the HTML report. Pass `--tail-lines 0` to omit it.
 
 ## HTML report
 

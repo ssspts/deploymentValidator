@@ -53,6 +53,7 @@ class LogCheckResult:
     success_line: Optional[str] = None
     matched_success_pattern: Optional[str] = None
     errors_after_success: list[str] = field(default_factory=list)
+    tail_lines: list[str] = field(default_factory=list)  # last N lines of the log, for report context
     error: Optional[str] = None  # set if the check itself couldn't run (e.g. path unreachable)
 
     @property
@@ -69,6 +70,7 @@ class FolderCheckResult:
     date_matches: Optional[bool] = None  # None means no expected date was given, so not checked
     parent_folder: Optional[str] = None
     parent_contents: list[str] = field(default_factory=list)
+    current_folder_contents: list[str] = field(default_factory=list)
     error: Optional[str] = None
 
     @property
@@ -136,6 +138,7 @@ def check_log(
     log_path: str,
     success_pattern: Union[str, list[str]],
     error_patterns: Union[str, list[str]],
+    tail_lines: int = 20,
 ) -> LogCheckResult:
     """
     Reads the log file and looks for any of `success_pattern` (regex,
@@ -143,6 +146,9 @@ def check_log(
     phrasings). Any of `error_patterns` (regex, case-insensitive - also a
     list, for multiple possible "failure" phrasings) found on lines AFTER
     the success line count as failures (e.g. crash right after startup).
+
+    `tail_lines`, if > 0, captures the last N lines of the log (regardless
+    of pass/fail) for extra context in the report. Pass 0 to skip this.
     """
     result = LogCheckResult()
     try:
@@ -151,6 +157,9 @@ def check_log(
 
         with open(resolved_path, "r", encoding="utf-8", errors="replace") as f:
             lines = f.readlines()
+
+        if tail_lines > 0:
+            result.tail_lines = [line.strip() for line in lines[-tail_lines:]]
 
         success_patterns = _as_pattern_list(success_pattern)
         success_res = [(p, re.compile(p, re.IGNORECASE)) for p in success_patterns]
@@ -197,7 +206,8 @@ def check_apps_folder(
     If `expected_date` is given ("YYYY-MM-DD" or a date), the version
     folder's modification date (day only, time is ignored) is compared
     against it. The contents of `apps_folder` itself (the parent folder
-    where the check runs) are captured as extra info for the report.
+    where the check runs) and of the version folder itself (the current
+    folder) are captured as extra info for the report.
     """
     result = FolderCheckResult()
     target = os.path.join(apps_folder, version)
@@ -221,6 +231,11 @@ def check_apps_folder(
             result.modified_date = datetime.fromtimestamp(os.path.getmtime(target)).date()
             if result.expected_date is not None:
                 result.date_matches = result.modified_date == result.expected_date
+
+            try:
+                result.current_folder_contents = sorted(os.listdir(target))
+            except OSError:
+                pass  # listing is supplementary info only; don't fail the check over it
 
     except PermissionError as e:
         result.error = f"Permission denied accessing apps folder: {e}"
@@ -325,6 +340,7 @@ def validate_deployment(
     version: Optional[str] = None,
     expected_date: Union[str, date, None] = None,
     previous_version: Optional[str] = None,
+    tail_lines: Optional[int] = None,
 ) -> DeploymentResult:
     """
     Runs whichever checks are configured/applicable for a single deployment entry.
@@ -332,6 +348,8 @@ def validate_deployment(
     `expected_date` (day only, "YYYY-MM-DD") overrides deployment_cfg.get("expected_mod_date")
     if provided, and is validated against the version folder's modification date.
     `previous_version` overrides deployment_cfg.get("previous_version") if provided.
+    `tail_lines` overrides deployment_cfg.get("log_tail_lines") if provided (default 20 if
+    neither given); the last N lines of the log are captured for report context.
 
     Both `version` and `previous_version` are also substituted as "{version}"
     / "{previous_version}" placeholders into apps_folder, log_path,
@@ -342,6 +360,8 @@ def validate_deployment(
     name = deployment_cfg["name"]
     version = version or deployment_cfg.get("version")
     previous_version = previous_version or deployment_cfg.get("previous_version")
+    if tail_lines is None:
+        tail_lines = deployment_cfg.get("log_tail_lines", 20)
 
     cfg = _substitute_config(deployment_cfg, {"version": version, "previous_version": previous_version})
 
@@ -353,6 +373,7 @@ def validate_deployment(
             log_path=log_path,
             success_pattern=cfg.get("success_pattern", "success"),
             error_patterns=cfg.get("error_patterns", ["ERROR", "Exception", "FAILED"]),
+            tail_lines=tail_lines,
         )
 
     apps_folder = cfg.get("apps_folder")
@@ -411,6 +432,7 @@ def validate_deployment_for_servers(
     version: Optional[str] = None,
     expected_date: Union[str, date, None] = None,
     previous_version: Optional[str] = None,
+    tail_lines: Optional[int] = None,
 ) -> list[DeploymentResult]:
     """
     Runs validate_deployment once per server alias in `aliases`, resolving
@@ -438,7 +460,11 @@ def validate_deployment_for_servers(
 
         resolved_cfg = resolve_deployment_for_server(deployment_cfg, server_name)
         result = validate_deployment(
-            resolved_cfg, version=version, expected_date=expected_date, previous_version=previous_version
+            resolved_cfg,
+            version=version,
+            expected_date=expected_date,
+            previous_version=previous_version,
+            tail_lines=tail_lines,
         )
         result.alias = alias
         result.server_name = server_name
@@ -477,6 +503,10 @@ def format_report(results: list[DeploymentResult]) -> str:
                     lines.append(f"       {len(lr.errors_after_success)} error line(s) found after success:")
                     for e in lr.errors_after_success[:5]:
                         lines.append(f"         - {e}")
+                if lr.tail_lines:
+                    lines.append(f"       last {len(lr.tail_lines)} line(s) of log:")
+                    for line in lr.tail_lines:
+                        lines.append(f"         | {line}")
 
         if r.folder_result:
             fr = r.folder_result
@@ -490,6 +520,10 @@ def format_report(results: list[DeploymentResult]) -> str:
                     if fr.expected_date is not None:
                         date_mark = "MATCH" if fr.date_matches else "MISMATCH"
                         lines.append(f"       expected on: {fr.expected_date} [{date_mark}]")
+                if fr.current_folder_contents:
+                    lines.append(f"       current folder ({fr.checked_path}) contains {len(fr.current_folder_contents)} item(s):")
+                    for item in fr.current_folder_contents:
+                        lines.append(f"         - {item}")
                 if fr.parent_contents:
                     lines.append(f"       parent folder ({fr.parent_folder}) contains {len(fr.parent_contents)} item(s):")
                     for item in fr.parent_contents:
@@ -567,6 +601,12 @@ def format_html_report(results: list[DeploymentResult]) -> str:
                     for e in lr.errors_after_success[:5]:
                         body.append(f"<li>{esc(e)}</li>")
                     body.append("</ul></div>")
+                if lr.tail_lines:
+                    tail_text = "\n".join(esc(line) for line in lr.tail_lines)
+                    body.append(
+                        f"<details class='collapsible'><summary>Last {len(lr.tail_lines)} line(s) of log</summary>"
+                        f"<pre class='log-tail'>{tail_text}</pre></details>"
+                    )
                 body.append("</div>")
                 sections.append("".join(body))
 
@@ -584,11 +624,24 @@ def format_html_report(results: list[DeploymentResult]) -> str:
                         date_class = "ok" if fr.date_matches else "missing"
                         date_mark = "MATCH" if fr.date_matches else "MISMATCH"
                         body.append(f"<div class='detail'>expected on: {esc(fr.expected_date)} - <span class='{date_class}'>{date_mark}</span></div>")
+                if fr.current_folder_contents:
+                    body.append(
+                        f"<details class='collapsible'><summary>Current folder contents "
+                        f"({esc(fr.checked_path)}, {len(fr.current_folder_contents)} item(s))</summary>"
+                        f"<ul class='parent-list'>"
+                    )
+                    for item in fr.current_folder_contents:
+                        body.append(f"<li>{esc(item)}</li>")
+                    body.append("</ul></details>")
                 if fr.parent_contents:
-                    body.append(f"<div class='detail'><em>Parent folder contents ({esc(fr.parent_folder)}, {len(fr.parent_contents)} item(s)):</em><ul class='parent-list'>")
+                    body.append(
+                        f"<details class='collapsible'><summary>Parent folder contents "
+                        f"({esc(fr.parent_folder)}, {len(fr.parent_contents)} item(s))</summary>"
+                        f"<ul class='parent-list'>"
+                    )
                     for item in fr.parent_contents:
                         body.append(f"<li>{esc(item)}</li>")
-                    body.append("</ul></div>")
+                    body.append("</ul></details>")
                 body.append("</div>")
                 sections.append("".join(body))
 
@@ -648,6 +701,11 @@ def format_html_report(results: list[DeploymentResult]) -> str:
   code {{ background: #f6f8fa; padding: 0.1rem 0.35rem; border-radius: 4px; font-size: 0.85rem; }}
   ul {{ margin: 0.25rem 0; padding-left: 1.25rem; }}
   ul.parent-list {{ max-height: 10rem; overflow-y: auto; }}
+  details.collapsible {{ margin: 0.4rem 0 0 1rem; font-size: 0.9rem; }}
+  details.collapsible summary {{ cursor: pointer; color: #424a53; font-weight: 600; }}
+  details.collapsible summary:hover {{ color: #1f2328; }}
+  details.collapsible[open] summary {{ margin-bottom: 0.35rem; }}
+  pre.log-tail {{ background: #0d1117; color: #e6edf3; padding: 0.75rem; border-radius: 6px; max-height: 16rem; overflow-y: auto; font-size: 0.8rem; white-space: pre-wrap; word-break: break-word; }}
 </style>
 </head>
 <body>

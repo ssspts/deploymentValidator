@@ -11,6 +11,7 @@ Usage:
                                                     # both are available as "{version}" /
                                                     # "{previous_version}" placeholders in
                                                     # apps_folder/log_path/required_paths
+    python main.py --version 2.4.1 --tail-lines 50 # show the last 50 lines of the log in the report
     python main.py --deployment MyApp --version 2.4.1 --servers prod1,prod2,dr
                                                     # validate MyApp against every listed
                                                     # server alias (needs a `servers:` map
@@ -54,6 +55,13 @@ def main() -> int:
         "--expected-date",
         help="Expected modification date (YYYY-MM-DD, time ignored) of the version folder. "
              "Overrides expected_mod_date in config.yaml if given.",
+    )
+    parser.add_argument(
+        "--tail-lines",
+        type=int,
+        help="Number of trailing log lines to include in the report (default 20, or "
+             "log_tail_lines in config.yaml if set). Pass 0 to omit them. Shown collapsed "
+             "in the HTML report.",
     )
     parser.add_argument("--html", help="Path to write an HTML report to, for sharing with stakeholders")
     parser.add_argument(
@@ -103,6 +111,7 @@ def main() -> int:
                     version=args.version,
                     expected_date=args.expected_date,
                     previous_version=args.previous_version,
+                    tail_lines=args.tail_lines,
                 )
             )
     else:
@@ -112,6 +121,7 @@ def main() -> int:
                 version=args.version,
                 expected_date=args.expected_date,
                 previous_version=args.previous_version,
+                tail_lines=args.tail_lines,
             )
             for d in deployments
         ]
