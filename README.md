@@ -33,6 +33,7 @@ python main.py --version 2.4.1
 python main.py --deployment MyApp --version 2.4.1
 python main.py --version 2.4.1 --expected-date 2026-07-24
 python main.py --version 2.4.1 --html report.html
+python main.py --deployment MyApp --version 2.4.1 --servers prod1,prod2,dr
 python main.py --list
 ```
 
@@ -63,3 +64,36 @@ unreachable (e.g. not connected to VPN / `\\serverName` not reachable).
 Pass `--html report.html` to also write a self-contained HTML report (no
 external assets, opens/attaches/emails cleanly) alongside the console
 output - handy for sharing results with stakeholders.
+
+## Validating one app across multiple servers
+
+Add a `servers:` map to `config.yaml` associating short aliases with real
+server hostnames, and use `{server}` as a placeholder anywhere a hostname
+appears in a deployment's `apps_folder`, `log_path`, or
+`required_paths`/`required_folders` paths:
+
+```yaml
+servers:
+  prod1: "SRV-PROD-01"
+  prod2: "SRV-PROD-02"
+  dr: "SRV-DR-01"
+
+deployments:
+  - name: MyApp
+    apps_folder: "\\{server}\Apps\MyApp"
+    log_path: "\\{server}\Logs\MyApp\deploy.log"
+    ...
+```
+
+Then run one command with the app name and the list of server aliases, and
+every server is validated in a single pass:
+
+```
+python main.py --deployment MyApp --version 2.4.1 --servers prod1,prod2,dr
+```
+
+Each alias produces its own result, labeled `MyApp [alias -> hostname]` in
+both the text and HTML report. An alias not present in `servers:` shows up
+as a failed result with a clear config error instead of crashing the whole
+run. Deployments that don't use `{server}` in their paths are unaffected
+and keep validating a single fixed server as before.

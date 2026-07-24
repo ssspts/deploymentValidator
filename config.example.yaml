@@ -30,11 +30,24 @@
 #           All of these must exist (and match `type`, if given) for the
 #           deployment to pass. (`required_folders` also still works as an
 #           alias, for folder-only checks written before file support.)
+#
+# servers: maps a short alias (what you pass to --servers) to the real
+#           server hostname, e.g. --servers prod1,prod2,dr. Use "{server}"
+#           as a placeholder anywhere a hostname appears in a deployment's
+#           apps_folder, log_path, or required_paths/required_folders paths
+#           below - it's substituted with the real hostname per alias when
+#           you run with --servers. Deployments that don't use "{server}"
+#           are unaffected and keep working with a fixed, single server.
+
+servers:
+  prod1: "SRV-PROD-01"
+  prod2: "SRV-PROD-02"
+  dr: "SRV-DR-01"
 
 deployments:
   - name: MyApp
-    apps_folder: "\\\\serverName\\Apps\\MyApp"
-    log_path: "\\\\serverName\\Logs\\MyApp\\deploy.log"
+    apps_folder: "\\\\{server}\\Apps\\MyApp"
+    log_path: "\\\\{server}\\Logs\\MyApp\\deploy.log"
     success_pattern:
       - "Deployment completed successfully"
       - "Build succeeded"
@@ -44,18 +57,18 @@ deployments:
       - "Exception"
       - "FAILED"
     required_paths:
-      - "config"                                    # folder -> \\serverName\Apps\MyApp\config
+      - "config"                                    # folder -> \\{server}\Apps\MyApp\config
       - name: "Version marker file"
-        path: "version.txt"                         # -> \\serverName\Apps\MyApp\version.txt
+        path: "version.txt"                         # -> \\{server}\Apps\MyApp\version.txt
         type: "file"
       - name: "Shared assets"
-        path: "\\\\serverName\\Shared\\MyApp\\assets"  # absolute path, used as-is
+        path: "\\\\{server}\\Shared\\MyApp\\assets"  # absolute path, {server} still substituted
         type: "folder"
     # version: "2.4.1"          # optional default, can also be passed via --version
     # expected_mod_date: "2026-07-24"   # optional default, can also be passed via --expected-date
 
   - name: AnotherApp
-    apps_folder: "\\\\serverName\\Apps\\AnotherApp"
+    apps_folder: "\\\\serverName\\Apps\\AnotherApp"   # fixed server, no {server} placeholder - works as before
     log_path: "\\\\serverName\\Logs\\AnotherApp"   # directory - picks newest .log
     success_pattern: "Application started"
     error_patterns:

@@ -105,9 +105,14 @@ class DeploymentResult:
     log_result: Optional[LogCheckResult] = None
     folder_result: Optional[FolderCheckResult] = None
     required_path_results: list[RequiredPathCheckResult] = field(default_factory=list)
+    alias: Optional[str] = None  # server alias this result is for, when run via --servers
+    server_name: Optional[str] = None  # real server hostname the alias resolved to
+    config_error: Optional[str] = None  # set if the alias couldn't be resolved at all
 
     @property
     def passed(self) -> bool:
+        if self.config_error is not None:
+            return False
         checks = [c for c in (self.log_result, self.folder_result) if c is not None]
         checks.extend(self.required_path_results)
         return bool(checks) and all(c.passed for c in checks)
@@ -310,6 +315,74 @@ def validate_deployment(
     return result
 
 
+def _substitute_server(value: Optional[str], server_name: str) -> Optional[str]:
+    if value is None:
+        return None
+    return value.replace("{server}", server_name)
+
+
+def resolve_deployment_for_server(deployment_cfg: dict, server_name: str) -> dict:
+    """
+    Returns a copy of `deployment_cfg` with any "{server}" placeholder in
+    apps_folder, log_path, and required_paths/required_folders path values
+    substituted with `server_name`. Deployments that don't use the
+    placeholder are returned unchanged (aside from the copy).
+    """
+    resolved = dict(deployment_cfg)
+    resolved["apps_folder"] = _substitute_server(deployment_cfg.get("apps_folder"), server_name)
+    resolved["log_path"] = _substitute_server(deployment_cfg.get("log_path"), server_name)
+
+    def _sub_path_entry(entry):
+        if isinstance(entry, str):
+            return _substitute_server(entry, server_name)
+        if isinstance(entry, dict):
+            new_entry = dict(entry)
+            if "path" in new_entry:
+                new_entry["path"] = _substitute_server(new_entry["path"], server_name)
+            return new_entry
+        return entry
+
+    for key in ("required_paths", "required_folders"):
+        if deployment_cfg.get(key):
+            resolved[key] = [_sub_path_entry(e) for e in deployment_cfg[key]]
+
+    return resolved
+
+
+def validate_deployment_for_servers(
+    deployment_cfg: dict,
+    servers: dict,
+    aliases: list[str],
+    version: Optional[str] = None,
+    expected_date: Union[str, date, None] = None,
+) -> list[DeploymentResult]:
+    """
+    Runs validate_deployment once per server alias in `aliases`, resolving
+    each alias to a real hostname via `servers` (alias -> hostname) and
+    substituting it into any "{server}" placeholder in the deployment's
+    paths. Returns one DeploymentResult per alias, tagged with .alias and
+    .server_name. An alias missing from `servers` produces a failed result
+    with .config_error set, rather than raising and aborting the whole run.
+    """
+    results = []
+    for alias in aliases:
+        server_name = servers.get(alias)
+        if server_name is None:
+            result = DeploymentResult(name=deployment_cfg["name"], version=version or deployment_cfg.get("version"))
+            result.alias = alias
+            result.config_error = f"Unknown server alias '{alias}' - not found in the 'servers' config map"
+            results.append(result)
+            continue
+
+        resolved_cfg = resolve_deployment_for_server(deployment_cfg, server_name)
+        result = validate_deployment(resolved_cfg, version=version, expected_date=expected_date)
+        result.alias = alias
+        result.server_name = server_name
+        results.append(result)
+
+    return results
+
+
 def format_report(results: list[DeploymentResult]) -> str:
     lines = []
     lines.append(f"Deployment Validation Report - {datetime.now():%Y-%m-%d %H:%M:%S}")
@@ -317,7 +390,12 @@ def format_report(results: list[DeploymentResult]) -> str:
 
     for r in results:
         status = "PASS" if r.passed else "FAIL"
-        lines.append(f"\n[{status}] {r.name}" + (f" (version {r.version})" if r.version else ""))
+        server_tag = f" [{r.alias} -> {r.server_name}]" if r.server_name else (f" [{r.alias}]" if r.alias else "")
+        lines.append(f"\n[{status}] {r.name}{server_tag}" + (f" (version {r.version})" if r.version else ""))
+
+        if r.config_error:
+            lines.append(f"   Config error: {r.config_error}")
+            continue
 
         if r.log_result:
             lr = r.log_result
@@ -391,10 +469,19 @@ def format_html_report(results: list[DeploymentResult]) -> str:
         status = "PASS" if r.passed else "FAIL"
         status_class = "pass" if r.passed else "fail"
         version_html = f" <span class='version'>(version {esc(r.version)})</span>" if r.version else ""
+        if r.server_name:
+            server_html = f" <span class='version'>[{esc(r.alias)} -&gt; {esc(r.server_name)}]</span>"
+        elif r.alias:
+            server_html = f" <span class='version'>[{esc(r.alias)}]</span>"
+        else:
+            server_html = ""
 
         sections = []
 
-        if r.log_result:
+        if r.config_error:
+            sections.append(f"<div class='check err'><strong>Config error:</strong> {esc(r.config_error)}</div>")
+
+        if not r.config_error and r.log_result:
             lr = r.log_result
             if lr.error:
                 sections.append(f"<div class='check err'><strong>Log check: ERROR</strong> - {esc(lr.error)}</div>")
@@ -454,7 +541,7 @@ def format_html_report(results: list[DeploymentResult]) -> str:
 
         rows.append(f"""
         <section class="card {status_class}">
-          <h2><span class="badge {status_class}">{status}</span> {esc(r.name)}{version_html}</h2>
+          <h2><span class="badge {status_class}">{status}</span> {esc(r.name)}{server_html}{version_html}</h2>
           {''.join(sections)}
         </section>""")
 

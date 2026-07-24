@@ -7,6 +7,11 @@ Usage:
     python main.py --config custom_config.yaml --version 2.4.1
     python main.py --version 2.4.1 --expected-date 2026-07-24   # also check folder mod date
     python main.py --version 2.4.1 --html report.html           # also write an HTML report
+    python main.py --deployment MyApp --version 2.4.1 --servers prod1,prod2,dr
+                                                    # validate MyApp against every listed
+                                                    # server alias (needs a `servers:` map
+                                                    # in config.yaml and "{server}"
+                                                    # placeholders in its paths)
     python main.py --list                          # show configured deployment names
 
 Exit code is 0 if all checked deployments passed, 1 otherwise.
@@ -17,7 +22,12 @@ import sys
 
 import yaml
 
-from validator import validate_deployment, format_report, format_html_report
+from validator import (
+    validate_deployment,
+    validate_deployment_for_servers,
+    format_report,
+    format_html_report,
+)
 
 
 def load_config(path: str) -> dict:
@@ -36,6 +46,13 @@ def main() -> int:
              "Overrides expected_mod_date in config.yaml if given.",
     )
     parser.add_argument("--html", help="Path to write an HTML report to, for sharing with stakeholders")
+    parser.add_argument(
+        "--servers",
+        help="Comma-separated list of server aliases to validate against (e.g. prod1,prod2,dr). "
+             "Aliases are resolved via the 'servers' map in config.yaml and substituted into any "
+             "\"{server}\" placeholder in apps_folder/log_path/required_paths. One result is "
+             "produced per alias.",
+    )
     parser.add_argument("--list", action="store_true", help="List configured deployment names and exit")
     args = parser.parse_args()
 
@@ -63,10 +80,21 @@ def main() -> int:
         print(f"No deployments configured in {args.config}")
         return 1
 
-    results = [
-        validate_deployment(d, version=args.version, expected_date=args.expected_date)
-        for d in deployments
-    ]
+    if args.servers:
+        aliases = [a.strip() for a in args.servers.split(",") if a.strip()]
+        servers_map = config.get("servers", {})
+        results = []
+        for d in deployments:
+            results.extend(
+                validate_deployment_for_servers(
+                    d, servers_map, aliases, version=args.version, expected_date=args.expected_date
+                )
+            )
+    else:
+        results = [
+            validate_deployment(d, version=args.version, expected_date=args.expected_date)
+            for d in deployments
+        ]
 
     print(format_report(results))
 
