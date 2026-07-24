@@ -1,0 +1,30 @@
+# Copy this file to config.yaml and fill in your real server paths.
+#
+# apps_folder: the folder that should contain a subfolder named after the
+#              version number after a deployment, e.g.
+#              \\serverName\Apps\MyApp\2.4.1
+#
+# log_path: either a specific log file, or a directory - if it's a
+#           directory, the script picks the most recently modified *.log
+#           file inside it.
+#
+# success_pattern / error_patterns: regex, case-insensitive.
+
+deployments:
+  - name: MyApp
+    apps_folder: "\\\\serverName\\Apps\\MyApp"
+    log_path: "\\\\serverName\\Logs\\MyApp\\deploy.log"
+    success_pattern: "Deployment completed successfully"
+    error_patterns:
+      - "ERROR"
+      - "Exception"
+      - "FAILED"
+    # version: "2.4.1"   # optional default, can also be passed via --version
+
+  - name: AnotherApp
+    apps_folder: "\\\\serverName\\Apps\\AnotherApp"
+    log_path: "\\\\serverName\\Logs\\AnotherApp"   # directory - picks newest .log
+    success_pattern: "Application started"
+    error_patterns:
+      - "ERROR"
+      - "FATAL"
