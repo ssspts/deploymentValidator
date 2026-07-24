@@ -37,6 +37,8 @@ python main.py --version 2.4.1 --html report.html
 python main.py --deployment MyApp --version 2.4.1 --servers prod1,prod2,dr
 python main.py --version 2.4.1 --previous-version 2.3.0
 python main.py --version 2.4.1 --tail-lines 50
+python main.py --version 2.4.1 --modified-date 2026-07-24
+python main.py --params params.yaml
 python main.py --list
 ```
 
@@ -64,6 +66,14 @@ unreachable (e.g. not connected to VPN / `\\serverName` not reachable).
 - `--tail-lines N` (or `log_tail_lines` in config.yaml, default 20) includes
   the last N lines of the log in the report regardless of pass/fail, shown
   collapsed in the HTML report. Pass `--tail-lines 0` to omit it.
+- The version folder's modification date is read via `os.stat().st_mtime`,
+  retried up to 3 times on failure (network paths can be flaky). If it still
+  can't be read, the folder check itself doesn't fail because of that alone
+  - only if `--expected-date` was actually requested, since then the date
+  requirement can't be confirmed either way. `--modified-date YYYY-MM-DD`
+  (or `modified_date` in config.yaml) supplies the date directly instead,
+  skipping the filesystem read entirely - shown in the report tagged
+  `(provided)` to distinguish it from a date actually read off disk.
 
 ## HTML report
 
@@ -131,3 +141,31 @@ The CLI flags always override `version`/`previous_version` in config.yaml
 if both are given; either can also be set purely in config.yaml with no
 CLI flag at all. The report header shows `(version 2.4.1, previous 2.3.0)`
 when a previous version is set.
+
+## Params file (run without typing flags every time)
+
+Copy `params.example.yaml` to e.g. `params.yaml` and fill in a run's inputs
+there instead of on the command line:
+
+```yaml
+config: "config.yaml"
+deployment: "MyApp"
+version: "2.4.1"
+previous_version: "2.3.0"
+expected_date: "2026-07-24"
+tail_lines: 50
+servers:
+  - prod1
+  - prod2
+html: "report.html"
+```
+
+```
+python main.py --params params.yaml
+```
+
+Any flag also passed on the command line overrides the same key in the
+params file, e.g. `python main.py --params params.yaml --version 2.4.2`
+uses `2.4.2` regardless of what the file says - handy for a params file
+with everything stable (servers, tail_lines, html path) plus a version
+that changes per run.

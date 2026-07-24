@@ -67,6 +67,7 @@ class FolderCheckResult:
     checked_path: Optional[str] = None
     version_folder_found: bool = False
     modified_date: Optional[date] = None
+    modified_date_source: Optional[str] = None  # "filesystem" or "override", set alongside modified_date
     expected_date: Optional[date] = None
     date_matches: Optional[bool] = None  # None means no expected date was given, so not checked
     parent_folder: Optional[str] = None
@@ -197,15 +198,18 @@ def check_log(
 
 def _getmtime_with_retry(path: str, attempts: int = 3, delay: float = 0.5) -> float:
     """
-    os.path.getmtime() on a UNC/network path can fail intermittently (SMB
+    Reading mtime on a UNC/network path can fail intermittently (SMB
     hiccups, DFS referral delays, AV briefly locking the folder) even though
     the path is genuinely there. Retry a few times with a short delay before
-    giving up.
+    giving up. Uses os.stat().st_mtime directly (os.path.getmtime is just a
+    thin wrapper around the same stat() call/syscall, so this is equivalent -
+    but a single stat() call is preferable if callers need st_mtime plus
+    other attributes off the same result).
     """
     last_error = None
     for attempt in range(attempts):
         try:
-            return os.path.getmtime(path)
+            return os.stat(path).st_mtime
         except OSError as e:
             last_error = e
             if attempt < attempts - 1:
@@ -217,6 +221,7 @@ def check_apps_folder(
     apps_folder: str,
     version: str,
     expected_date: Union[str, date, None] = None,
+    modified_date_override: Union[str, date, None] = None,
 ) -> FolderCheckResult:
     """
     Checks whether a subfolder named exactly `version` exists directly under
@@ -229,11 +234,16 @@ def check_apps_folder(
     where the check runs) and of the version folder itself (the current
     folder) are captured as extra info for the report.
 
-    A failure to read the modification date (retried a few times first,
-    since this is prone to transient network hiccups) does NOT fail the
-    whole folder check by itself - it's recorded in `date_check_error`.
-    It only affects `passed` if `expected_date` was actually requested,
-    since then the date requirement can't be confirmed either way.
+    If `modified_date_override` is given, it's used directly as the folder's
+    modification date instead of reading it from the filesystem - useful
+    when the actual date is already known from elsewhere (e.g. a deployment
+    tool) and you'd rather not depend on a stat() call over the network at
+    all. Otherwise, a failure to read the modification date (retried a few
+    times first, since this is prone to transient network hiccups) does NOT
+    fail the whole folder check by itself - it's recorded in
+    `date_check_error`. It only affects `passed` if `expected_date` was
+    actually requested, since then the date requirement can't be confirmed
+    either way.
     """
     result = FolderCheckResult()
     target = os.path.join(apps_folder, version)
@@ -254,12 +264,19 @@ def check_apps_folder(
         result.version_folder_found = os.path.isdir(target)
 
         if result.version_folder_found:
-            try:
-                result.modified_date = datetime.fromtimestamp(_getmtime_with_retry(target)).date()
+            if modified_date_override is not None:
+                result.modified_date = _parse_date(modified_date_override)
+                result.modified_date_source = "override"
                 if result.expected_date is not None:
                     result.date_matches = result.modified_date == result.expected_date
-            except OSError as e:
-                result.date_check_error = f"Could not read modification date after retries (transient network issue?): {e}"
+            else:
+                try:
+                    result.modified_date = datetime.fromtimestamp(_getmtime_with_retry(target)).date()
+                    result.modified_date_source = "filesystem"
+                    if result.expected_date is not None:
+                        result.date_matches = result.modified_date == result.expected_date
+                except OSError as e:
+                    result.date_check_error = f"Could not read modification date after retries (transient network issue?): {e}"
 
             try:
                 result.current_folder_contents = sorted(os.listdir(target))
@@ -370,6 +387,7 @@ def validate_deployment(
     expected_date: Union[str, date, None] = None,
     previous_version: Optional[str] = None,
     tail_lines: Optional[int] = None,
+    modified_date: Union[str, date, None] = None,
 ) -> DeploymentResult:
     """
     Runs whichever checks are configured/applicable for a single deployment entry.
@@ -379,6 +397,10 @@ def validate_deployment(
     `previous_version` overrides deployment_cfg.get("previous_version") if provided.
     `tail_lines` overrides deployment_cfg.get("log_tail_lines") if provided (default 20 if
     neither given); the last N lines of the log are captured for report context.
+    `modified_date` overrides deployment_cfg.get("modified_date") if provided - when set, it's
+    used directly as the version folder's modification date instead of reading it from the
+    filesystem (e.g. if you already know it from elsewhere and don't want to depend on a
+    network stat() call).
 
     Both `version` and `previous_version` are also substituted as "{version}"
     / "{previous_version}" placeholders into apps_folder, log_path,
@@ -389,6 +411,7 @@ def validate_deployment(
     name = deployment_cfg["name"]
     version = version or deployment_cfg.get("version")
     previous_version = previous_version or deployment_cfg.get("previous_version")
+    modified_date = modified_date or deployment_cfg.get("modified_date")
     if tail_lines is None:
         tail_lines = deployment_cfg.get("log_tail_lines", 20)
 
@@ -411,6 +434,7 @@ def validate_deployment(
             apps_folder,
             version,
             expected_date=expected_date or cfg.get("expected_mod_date"),
+            modified_date_override=modified_date,
         )
 
     required_paths = cfg.get("required_paths", []) + cfg.get("required_folders", [])
@@ -462,6 +486,7 @@ def validate_deployment_for_servers(
     expected_date: Union[str, date, None] = None,
     previous_version: Optional[str] = None,
     tail_lines: Optional[int] = None,
+    modified_date: Union[str, date, None] = None,
 ) -> list[DeploymentResult]:
     """
     Runs validate_deployment once per server alias in `aliases`, resolving
@@ -494,6 +519,7 @@ def validate_deployment_for_servers(
             expected_date=expected_date,
             previous_version=previous_version,
             tail_lines=tail_lines,
+            modified_date=modified_date,
         )
         result.alias = alias
         result.server_name = server_name
@@ -545,7 +571,8 @@ def format_report(results: list[DeploymentResult]) -> str:
                 mark = "OK" if fr.version_folder_found else "MISSING"
                 lines.append(f"   Folder check: {mark} - {fr.checked_path}")
                 if fr.modified_date:
-                    lines.append(f"       modified on: {fr.modified_date}")
+                    source_tag = " (provided)" if fr.modified_date_source == "override" else ""
+                    lines.append(f"       modified on: {fr.modified_date}{source_tag}")
                     if fr.expected_date is not None:
                         date_mark = "MATCH" if fr.date_matches else "MISMATCH"
                         lines.append(f"       expected on: {fr.expected_date} [{date_mark}]")
@@ -652,7 +679,8 @@ def format_html_report(results: list[DeploymentResult]) -> str:
                 mark_class = "ok" if fr.version_folder_found else "missing"
                 body = [f"<div class='check'><strong>Folder check: <span class='{mark_class}'>{mark}</span></strong> - <code>{esc(fr.checked_path)}</code>"]
                 if fr.modified_date:
-                    body.append(f"<div class='detail'>modified on: {esc(fr.modified_date)}</div>")
+                    source_tag = " <em>(provided)</em>" if fr.modified_date_source == "override" else ""
+                    body.append(f"<div class='detail'>modified on: {esc(fr.modified_date)}{source_tag}</div>")
                     if fr.expected_date is not None:
                         date_class = "ok" if fr.date_matches else "missing"
                         date_mark = "MATCH" if fr.date_matches else "MISMATCH"

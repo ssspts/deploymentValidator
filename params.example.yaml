@@ -1,0 +1,22 @@
+# Copy this file to params.yaml (or any name you like) and fill in a run's
+# inputs here instead of passing them all as command-line flags:
+#
+#   python main.py --params params.yaml
+#
+# Any flag also passed on the command line overrides the same key here,
+# e.g. `python main.py --params params.yaml --version 2.4.2` uses 2.4.2
+# even if this file says something else. Omit any key you don't need.
+
+config: "config.yaml"            # path to the deployments config file
+deployment: "MyApp"              # single deployment name (omit to run all)
+version: "2.4.1"
+previous_version: "2.3.0"
+expected_date: "2026-07-24"      # validated against the version folder's modification date
+# modified_date: "2026-07-24"    # supply the actual mod date directly, skipping the filesystem read
+tail_lines: 50                   # last N lines of the log to include in the report (0 to omit)
+servers:                         # list form works here; comma string also accepted
+  - prod1
+  - prod2
+  - dr
+html: "report.html"              # also write an HTML report to this path
+# list: false                    # set true to just list deployment names and exit

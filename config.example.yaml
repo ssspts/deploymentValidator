@@ -51,6 +51,17 @@
 #           log file to include in the report, for extra context regardless
 #           of pass/fail. Can also be passed/overridden via --tail-lines on
 #           the command line (0 to omit). Shown collapsed in the HTML report.
+#
+# modified_date: optional "YYYY-MM-DD" - if set, this is used directly as the
+#           version folder's modification date instead of reading it from
+#           the filesystem (skips the stat() call entirely). Useful if you
+#           already know the date from elsewhere and don't want the check to
+#           depend on a network read of the folder's mtime. Can also be
+#           passed/overridden via --modified-date on the command line.
+#
+# See also params.example.yaml - lets you supply version/previous_version/
+#           expected_date/modified_date/tail_lines/servers/html/deployment in
+#           one file (via --params) instead of typing them all as flags.
 
 servers:
   prod1: "SRV-PROD-01"
@@ -83,6 +94,7 @@ deployments:
     # version: "2.4.1"                # optional default, can also be passed via --version
     # previous_version: "2.3.0"       # optional default, can also be passed via --previous-version
     # expected_mod_date: "2026-07-24"   # optional default, can also be passed via --expected-date
+    # modified_date: "2026-07-24"       # optional default, can also be passed via --modified-date
     # log_tail_lines: 20               # optional default, can also be passed via --tail-lines
 
   - name: AnotherApp
