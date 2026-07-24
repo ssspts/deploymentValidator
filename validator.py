@@ -102,6 +102,7 @@ class RequiredPathCheckResult:
 class DeploymentResult:
     name: str
     version: Optional[str]
+    previous_version: Optional[str] = None
     log_result: Optional[LogCheckResult] = None
     folder_result: Optional[FolderCheckResult] = None
     required_path_results: list[RequiredPathCheckResult] = field(default_factory=list)
@@ -277,38 +278,92 @@ def check_required_paths(apps_folder: str, paths: Union[list, None]) -> list[Req
     return results
 
 
+def _substitute_placeholders(value, substitutions: dict[str, str]):
+    """
+    Replaces any "{name}" placeholder in `value` (a string, a list of
+    strings, or a required_paths-style dict/list) with substitutions[name],
+    for each name present in `substitutions`. Non-string, non-list, non-dict
+    values are returned unchanged. Uses plain substring replacement (not
+    str.format), so it's safe even when the value also contains unrelated
+    braces, e.g. a regex quantifier like "{2,4}" in an error pattern.
+    """
+    if isinstance(value, str):
+        for name, replacement in substitutions.items():
+            if replacement is not None:
+                value = value.replace("{" + name + "}", replacement)
+        return value
+    if isinstance(value, list):
+        return [_substitute_placeholders(v, substitutions) for v in value]
+    if isinstance(value, dict):
+        new_entry = dict(value)
+        if "path" in new_entry:
+            new_entry["path"] = _substitute_placeholders(new_entry["path"], substitutions)
+        return new_entry
+    return value
+
+
+def _substitute_config(deployment_cfg: dict, substitutions: dict[str, str]) -> dict:
+    """
+    Returns a copy of `deployment_cfg` with placeholders (e.g. "{version}",
+    "{previous_version}") substituted into apps_folder, log_path,
+    success_pattern, error_patterns, and required_paths/required_folders.
+    Keys not present in `deployment_cfg` are left absent in the result.
+    """
+    substitutions = {k: v for k, v in substitutions.items() if v is not None}
+    if not substitutions:
+        return deployment_cfg
+
+    resolved = dict(deployment_cfg)
+    for key in ("apps_folder", "log_path", "success_pattern", "error_patterns", "required_paths", "required_folders"):
+        if key in deployment_cfg:
+            resolved[key] = _substitute_placeholders(deployment_cfg[key], substitutions)
+    return resolved
+
+
 def validate_deployment(
     deployment_cfg: dict,
     version: Optional[str] = None,
     expected_date: Union[str, date, None] = None,
+    previous_version: Optional[str] = None,
 ) -> DeploymentResult:
     """
     Runs whichever checks are configured/applicable for a single deployment entry.
     `version` overrides deployment_cfg.get("version") if provided.
     `expected_date` (day only, "YYYY-MM-DD") overrides deployment_cfg.get("expected_mod_date")
     if provided, and is validated against the version folder's modification date.
+    `previous_version` overrides deployment_cfg.get("previous_version") if provided.
+
+    Both `version` and `previous_version` are also substituted as "{version}"
+    / "{previous_version}" placeholders into apps_folder, log_path,
+    success_pattern, error_patterns, and required_paths/required_folders -
+    e.g. a required path like "\\\\server\\Backups\\MyApp\\{previous_version}"
+    to confirm a backup of the prior version exists.
     """
     name = deployment_cfg["name"]
     version = version or deployment_cfg.get("version")
-    result = DeploymentResult(name=name, version=version)
+    previous_version = previous_version or deployment_cfg.get("previous_version")
 
-    log_path = deployment_cfg.get("log_path")
+    cfg = _substitute_config(deployment_cfg, {"version": version, "previous_version": previous_version})
+
+    result = DeploymentResult(name=name, version=version, previous_version=previous_version)
+
+    log_path = cfg.get("log_path")
     if log_path:
         result.log_result = check_log(
             log_path=log_path,
-            success_pattern=deployment_cfg.get("success_pattern", "success"),
-            error_patterns=deployment_cfg.get("error_patterns", ["ERROR", "Exception", "FAILED"]),
+            success_pattern=cfg.get("success_pattern", "success"),
+            error_patterns=cfg.get("error_patterns", ["ERROR", "Exception", "FAILED"]),
         )
 
-    apps_folder = deployment_cfg.get("apps_folder")
+    apps_folder = cfg.get("apps_folder")
     if apps_folder and version:
         result.folder_result = check_apps_folder(
             apps_folder,
             version,
-            expected_date=expected_date or deployment_cfg.get("expected_mod_date"),
+            expected_date=expected_date or cfg.get("expected_mod_date"),
         )
 
-    required_paths = deployment_cfg.get("required_paths", []) + deployment_cfg.get("required_folders", [])
+    required_paths = cfg.get("required_paths", []) + cfg.get("required_folders", [])
     if apps_folder and required_paths:
         result.required_path_results = check_required_paths(apps_folder, required_paths)
 
@@ -355,27 +410,36 @@ def validate_deployment_for_servers(
     aliases: list[str],
     version: Optional[str] = None,
     expected_date: Union[str, date, None] = None,
+    previous_version: Optional[str] = None,
 ) -> list[DeploymentResult]:
     """
     Runs validate_deployment once per server alias in `aliases`, resolving
     each alias to a real hostname via `servers` (alias -> hostname) and
     substituting it into any "{server}" placeholder in the deployment's
-    paths. Returns one DeploymentResult per alias, tagged with .alias and
-    .server_name. An alias missing from `servers` produces a failed result
-    with .config_error set, rather than raising and aborting the whole run.
+    paths ("{version}"/"{previous_version}" are substituted too, inside
+    validate_deployment). Returns one DeploymentResult per alias, tagged
+    with .alias and .server_name. An alias missing from `servers` produces
+    a failed result with .config_error set, rather than raising and
+    aborting the whole run.
     """
     results = []
     for alias in aliases:
         server_name = servers.get(alias)
         if server_name is None:
-            result = DeploymentResult(name=deployment_cfg["name"], version=version or deployment_cfg.get("version"))
+            result = DeploymentResult(
+                name=deployment_cfg["name"],
+                version=version or deployment_cfg.get("version"),
+                previous_version=previous_version or deployment_cfg.get("previous_version"),
+            )
             result.alias = alias
             result.config_error = f"Unknown server alias '{alias}' - not found in the 'servers' config map"
             results.append(result)
             continue
 
         resolved_cfg = resolve_deployment_for_server(deployment_cfg, server_name)
-        result = validate_deployment(resolved_cfg, version=version, expected_date=expected_date)
+        result = validate_deployment(
+            resolved_cfg, version=version, expected_date=expected_date, previous_version=previous_version
+        )
         result.alias = alias
         result.server_name = server_name
         results.append(result)
@@ -391,7 +455,10 @@ def format_report(results: list[DeploymentResult]) -> str:
     for r in results:
         status = "PASS" if r.passed else "FAIL"
         server_tag = f" [{r.alias} -> {r.server_name}]" if r.server_name else (f" [{r.alias}]" if r.alias else "")
-        lines.append(f"\n[{status}] {r.name}{server_tag}" + (f" (version {r.version})" if r.version else ""))
+        version_tag = ""
+        if r.version:
+            version_tag = f" (version {r.version}" + (f", previous {r.previous_version}" if r.previous_version else "") + ")"
+        lines.append(f"\n[{status}] {r.name}{server_tag}{version_tag}")
 
         if r.config_error:
             lines.append(f"   Config error: {r.config_error}")
@@ -468,7 +535,11 @@ def format_html_report(results: list[DeploymentResult]) -> str:
     for r in results:
         status = "PASS" if r.passed else "FAIL"
         status_class = "pass" if r.passed else "fail"
-        version_html = f" <span class='version'>(version {esc(r.version)})</span>" if r.version else ""
+        if r.version:
+            prev_html = f", previous {esc(r.previous_version)}" if r.previous_version else ""
+            version_html = f" <span class='version'>(version {esc(r.version)}{prev_html})</span>"
+        else:
+            version_html = ""
         if r.server_name:
             server_html = f" <span class='version'>[{esc(r.alias)} -&gt; {esc(r.server_name)}]</span>"
         elif r.alias:

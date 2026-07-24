@@ -34,6 +34,7 @@ python main.py --deployment MyApp --version 2.4.1
 python main.py --version 2.4.1 --expected-date 2026-07-24
 python main.py --version 2.4.1 --html report.html
 python main.py --deployment MyApp --version 2.4.1 --servers prod1,prod2,dr
+python main.py --version 2.4.1 --previous-version 2.3.0
 python main.py --list
 ```
 
@@ -97,3 +98,31 @@ both the text and HTML report. An alias not present in `servers:` shows up
 as a failed result with a clear config error instead of crashing the whole
 run. Deployments that don't use `{server}` in their paths are unaffected
 and keep validating a single fixed server as before.
+
+## Version and previous-version placeholders
+
+`--version`/`--previous-version` (or `version`/`previous_version` in
+`config.yaml`) work the same way `{server}` does: use `{version}` and
+`{previous_version}` as placeholders anywhere in `apps_folder`, `log_path`,
+`success_pattern`, `error_patterns`, or `required_paths`/`required_folders`,
+and they're substituted in before the checks run:
+
+```yaml
+deployments:
+  - name: MyApp
+    apps_folder: "\\{server}\Apps\MyApp"
+    log_path: "\\{server}\Logs\MyApp\{version}\deploy.log"
+    required_paths:
+      - name: "Previous version backup"
+        path: "\\{server}\Backups\MyApp\{previous_version}"
+        type: "folder"
+```
+
+```
+python main.py --deployment MyApp --version 2.4.1 --previous-version 2.3.0 --servers prod1,prod2
+```
+
+The CLI flags always override `version`/`previous_version` in config.yaml
+if both are given; either can also be set purely in config.yaml with no
+CLI flag at all. The report header shows `(version 2.4.1, previous 2.3.0)`
+when a previous version is set.

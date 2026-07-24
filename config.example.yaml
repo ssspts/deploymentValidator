@@ -38,6 +38,14 @@
 #           below - it's substituted with the real hostname per alias when
 #           you run with --servers. Deployments that don't use "{server}"
 #           are unaffected and keep working with a fixed, single server.
+#
+# version / previous_version: optional defaults, can also be passed/
+#           overridden via --version / --previous-version on the command
+#           line. Both are available as "{version}" / "{previous_version}"
+#           placeholders anywhere in apps_folder, log_path, success_pattern,
+#           error_patterns, or required_paths/required_folders - e.g. to
+#           check a version-specific log path, or that a backup of the
+#           prior version exists before confirming the upgrade.
 
 servers:
   prod1: "SRV-PROD-01"
@@ -47,7 +55,7 @@ servers:
 deployments:
   - name: MyApp
     apps_folder: "\\\\{server}\\Apps\\MyApp"
-    log_path: "\\\\{server}\\Logs\\MyApp\\deploy.log"
+    log_path: "\\\\{server}\\Logs\\MyApp\\{version}\\deploy.log"
     success_pattern:
       - "Deployment completed successfully"
       - "Build succeeded"
@@ -64,7 +72,11 @@ deployments:
       - name: "Shared assets"
         path: "\\\\{server}\\Shared\\MyApp\\assets"  # absolute path, {server} still substituted
         type: "folder"
-    # version: "2.4.1"          # optional default, can also be passed via --version
+      - name: "Previous version backup"
+        path: "\\\\{server}\\Backups\\MyApp\\{previous_version}"
+        type: "folder"
+    # version: "2.4.1"                # optional default, can also be passed via --version
+    # previous_version: "2.3.0"       # optional default, can also be passed via --previous-version
     # expected_mod_date: "2026-07-24"   # optional default, can also be passed via --expected-date
 
   - name: AnotherApp

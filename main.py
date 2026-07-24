@@ -7,6 +7,10 @@ Usage:
     python main.py --config custom_config.yaml --version 2.4.1
     python main.py --version 2.4.1 --expected-date 2026-07-24   # also check folder mod date
     python main.py --version 2.4.1 --html report.html           # also write an HTML report
+    python main.py --version 2.4.1 --previous-version 2.3.0
+                                                    # both are available as "{version}" /
+                                                    # "{previous_version}" placeholders in
+                                                    # apps_folder/log_path/required_paths
     python main.py --deployment MyApp --version 2.4.1 --servers prod1,prod2,dr
                                                     # validate MyApp against every listed
                                                     # server alias (needs a `servers:` map
@@ -40,6 +44,12 @@ def main() -> int:
     parser.add_argument("--config", default="config.yaml", help="Path to config file (default: config.yaml)")
     parser.add_argument("--deployment", help="Name of a single deployment to check (default: all in config)")
     parser.add_argument("--version", help="Version number to look for under the Apps folder")
+    parser.add_argument(
+        "--previous-version",
+        help="Previous version number, available as the \"{previous_version}\" placeholder in "
+             "apps_folder/log_path/required_paths (e.g. to confirm a prior-version backup exists). "
+             "Overrides previous_version in config.yaml if given.",
+    )
     parser.add_argument(
         "--expected-date",
         help="Expected modification date (YYYY-MM-DD, time ignored) of the version folder. "
@@ -87,12 +97,22 @@ def main() -> int:
         for d in deployments:
             results.extend(
                 validate_deployment_for_servers(
-                    d, servers_map, aliases, version=args.version, expected_date=args.expected_date
+                    d,
+                    servers_map,
+                    aliases,
+                    version=args.version,
+                    expected_date=args.expected_date,
+                    previous_version=args.previous_version,
                 )
             )
     else:
         results = [
-            validate_deployment(d, version=args.version, expected_date=args.expected_date)
+            validate_deployment(
+                d,
+                version=args.version,
+                expected_date=args.expected_date,
+                previous_version=args.previous_version,
+            )
             for d in deployments
         ]
 
