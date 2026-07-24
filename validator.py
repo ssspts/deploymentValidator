@@ -21,6 +21,7 @@ from __future__ import annotations
 import glob
 import os
 import re
+import time
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Optional, Union
@@ -71,6 +72,7 @@ class FolderCheckResult:
     parent_folder: Optional[str] = None
     parent_contents: list[str] = field(default_factory=list)
     current_folder_contents: list[str] = field(default_factory=list)
+    date_check_error: Optional[str] = None  # set if modified_date couldn't be read (e.g. transient network hiccup)
     error: Optional[str] = None
 
     @property
@@ -193,6 +195,24 @@ def check_log(
     return result
 
 
+def _getmtime_with_retry(path: str, attempts: int = 3, delay: float = 0.5) -> float:
+    """
+    os.path.getmtime() on a UNC/network path can fail intermittently (SMB
+    hiccups, DFS referral delays, AV briefly locking the folder) even though
+    the path is genuinely there. Retry a few times with a short delay before
+    giving up.
+    """
+    last_error = None
+    for attempt in range(attempts):
+        try:
+            return os.path.getmtime(path)
+        except OSError as e:
+            last_error = e
+            if attempt < attempts - 1:
+                time.sleep(delay)
+    raise last_error
+
+
 def check_apps_folder(
     apps_folder: str,
     version: str,
@@ -208,6 +228,12 @@ def check_apps_folder(
     against it. The contents of `apps_folder` itself (the parent folder
     where the check runs) and of the version folder itself (the current
     folder) are captured as extra info for the report.
+
+    A failure to read the modification date (retried a few times first,
+    since this is prone to transient network hiccups) does NOT fail the
+    whole folder check by itself - it's recorded in `date_check_error`.
+    It only affects `passed` if `expected_date` was actually requested,
+    since then the date requirement can't be confirmed either way.
     """
     result = FolderCheckResult()
     target = os.path.join(apps_folder, version)
@@ -228,9 +254,12 @@ def check_apps_folder(
         result.version_folder_found = os.path.isdir(target)
 
         if result.version_folder_found:
-            result.modified_date = datetime.fromtimestamp(os.path.getmtime(target)).date()
-            if result.expected_date is not None:
-                result.date_matches = result.modified_date == result.expected_date
+            try:
+                result.modified_date = datetime.fromtimestamp(_getmtime_with_retry(target)).date()
+                if result.expected_date is not None:
+                    result.date_matches = result.modified_date == result.expected_date
+            except OSError as e:
+                result.date_check_error = f"Could not read modification date after retries (transient network issue?): {e}"
 
             try:
                 result.current_folder_contents = sorted(os.listdir(target))
@@ -520,6 +549,10 @@ def format_report(results: list[DeploymentResult]) -> str:
                     if fr.expected_date is not None:
                         date_mark = "MATCH" if fr.date_matches else "MISMATCH"
                         lines.append(f"       expected on: {fr.expected_date} [{date_mark}]")
+                elif fr.date_check_error:
+                    lines.append(f"       modified on: UNKNOWN - {fr.date_check_error}")
+                    if fr.expected_date is not None:
+                        lines.append(f"       expected on: {fr.expected_date} [UNVERIFIED]")
                 if fr.current_folder_contents:
                     lines.append(f"       current folder ({fr.checked_path}) contains {len(fr.current_folder_contents)} item(s):")
                     for item in fr.current_folder_contents:
@@ -624,6 +657,10 @@ def format_html_report(results: list[DeploymentResult]) -> str:
                         date_class = "ok" if fr.date_matches else "missing"
                         date_mark = "MATCH" if fr.date_matches else "MISMATCH"
                         body.append(f"<div class='detail'>expected on: {esc(fr.expected_date)} - <span class='{date_class}'>{date_mark}</span></div>")
+                elif fr.date_check_error:
+                    body.append(f"<div class='detail err-text'>modified on: UNKNOWN - {esc(fr.date_check_error)}</div>")
+                    if fr.expected_date is not None:
+                        body.append(f"<div class='detail'>expected on: {esc(fr.expected_date)} - <span class='missing'>UNVERIFIED</span></div>")
                 if fr.current_folder_contents:
                     body.append(
                         f"<details class='collapsible'><summary>Current folder contents "
