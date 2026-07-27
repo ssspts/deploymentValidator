@@ -54,6 +54,7 @@ class LogCheckResult:
     success_line: Optional[str] = None
     matched_success_pattern: Optional[str] = None
     errors_after_success: list[str] = field(default_factory=list)
+    suppressed_errors: list[str] = field(default_factory=list)  # errors ignored per ignorable_errors config
     tail_lines: list[str] = field(default_factory=list)  # last N lines of the log, for report context
     error: Optional[str] = None  # set if the check itself couldn't run (e.g. path unreachable)
 
@@ -137,11 +138,44 @@ def _resolve_log_file(log_path: str) -> str:
     return log_path
 
 
+def _normalize_ignorable_errors(entries: Union[list, None]) -> list[tuple[re.Pattern, list[re.Pattern]]]:
+    """
+    Normalizes `ignorable_errors` config entries into (error_pattern,
+    recovered_by_patterns) pairs. Each entry is a dict:
+        {"error": <regex>, "recovered_by": <regex or list of regex>}
+    """
+    specs = []
+    for entry in entries or []:
+        if not isinstance(entry, dict) or "error" not in entry or "recovered_by" not in entry:
+            raise ValueError(f"Invalid ignorable_errors entry (need 'error' and 'recovered_by'): {entry!r}")
+        error_re = re.compile(entry["error"], re.IGNORECASE)
+        recovered_res = [re.compile(p, re.IGNORECASE) for p in _as_pattern_list(entry["recovered_by"])]
+        specs.append((error_re, recovered_res))
+    return specs
+
+
+def _is_error_resolved(
+    error_line: str,
+    later_lines: list[str],
+    ignorable_specs: list[tuple[re.Pattern, list[re.Pattern]]],
+) -> bool:
+    """
+    True if `error_line` matches one of the ignorable_errors' `error`
+    patterns AND at least one of that same rule's `recovered_by` patterns
+    matches a line that comes after it in the log.
+    """
+    for error_re, recovered_res in ignorable_specs:
+        if error_re.search(error_line) and any(rr.search(l) for l in later_lines for rr in recovered_res):
+            return True
+    return False
+
+
 def check_log(
     log_path: str,
     success_pattern: Union[str, list[str]],
     error_patterns: Union[str, list[str]],
     tail_lines: int = 20,
+    ignorable_errors: Union[list, None] = None,
 ) -> LogCheckResult:
     """
     Reads the log file and looks for any of `success_pattern` (regex,
@@ -149,6 +183,13 @@ def check_log(
     phrasings). Any of `error_patterns` (regex, case-insensitive - also a
     list, for multiple possible "failure" phrasings) found on lines AFTER
     the success line count as failures (e.g. crash right after startup).
+
+    `ignorable_errors`, if given, lets a matched error be excused if it's
+    later followed by a "recovered" line - e.g. a transient
+    "trying to connect" error that's fine as long as "connected" shows up
+    afterward. Each entry is {"error": <regex>, "recovered_by": <regex or
+    list of regex>}; a suppressed error still shows up in
+    `suppressed_errors` for visibility, just not in `errors_after_success`.
 
     `tail_lines`, if > 0, captures the last N lines of the log (regardless
     of pass/fail) for extra context in the report. Pass 0 to skip this.
@@ -167,6 +208,7 @@ def check_log(
         success_patterns = _as_pattern_list(success_pattern)
         success_res = [(p, re.compile(p, re.IGNORECASE)) for p in success_patterns]
         error_res = [re.compile(p, re.IGNORECASE) for p in _as_pattern_list(error_patterns)]
+        ignorable_specs = _normalize_ignorable_errors(ignorable_errors)
 
         success_idx = None
         for i, line in enumerate(lines):
@@ -181,9 +223,13 @@ def check_log(
                 break
 
         if success_idx is not None:
-            for line in lines[success_idx + 1:]:
+            rest = lines[success_idx + 1:]
+            for i, line in enumerate(rest):
                 if any(er.search(line) for er in error_res):
-                    result.errors_after_success.append(line.strip())
+                    if ignorable_specs and _is_error_resolved(line, rest[i + 1:], ignorable_specs):
+                        result.suppressed_errors.append(line.strip())
+                    else:
+                        result.errors_after_success.append(line.strip())
 
     except FileNotFoundError as e:
         result.error = f"Log path not found or unreachable: {e}"
@@ -401,6 +447,8 @@ def validate_deployment(
     used directly as the version folder's modification date instead of reading it from the
     filesystem (e.g. if you already know it from elsewhere and don't want to depend on a
     network stat() call).
+    `deployment_cfg.get("ignorable_errors")` lets an error be excused if a later log line
+    resolves it (e.g. "trying to connect" followed by "connected") - see check_log.
 
     Both `version` and `previous_version` are also substituted as "{version}"
     / "{previous_version}" placeholders into apps_folder, log_path,
@@ -426,6 +474,7 @@ def validate_deployment(
             success_pattern=cfg.get("success_pattern", "success"),
             error_patterns=cfg.get("error_patterns", ["ERROR", "Exception", "FAILED"]),
             tail_lines=tail_lines,
+            ignorable_errors=cfg.get("ignorable_errors"),
         )
 
     apps_folder = cfg.get("apps_folder")
@@ -558,6 +607,10 @@ def format_report(results: list[DeploymentResult]) -> str:
                     lines.append(f"       {len(lr.errors_after_success)} error line(s) found after success:")
                     for e in lr.errors_after_success[:5]:
                         lines.append(f"         - {e}")
+                if lr.suppressed_errors:
+                    lines.append(f"       {len(lr.suppressed_errors)} error line(s) ignored (later resolved):")
+                    for e in lr.suppressed_errors[:5]:
+                        lines.append(f"         - {e}")
                 if lr.tail_lines:
                     lines.append(f"       last {len(lr.tail_lines)} line(s) of log:")
                     for line in lr.tail_lines:
@@ -661,6 +714,13 @@ def format_html_report(results: list[DeploymentResult]) -> str:
                     for e in lr.errors_after_success[:5]:
                         body.append(f"<li>{esc(e)}</li>")
                     body.append("</ul></div>")
+                if lr.suppressed_errors:
+                    body.append(
+                        f"<details class='collapsible'><summary>{len(lr.suppressed_errors)} error line(s) ignored (later resolved)</summary><ul>"
+                    )
+                    for e in lr.suppressed_errors[:5]:
+                        body.append(f"<li>{esc(e)}</li>")
+                    body.append("</ul></details>")
                 if lr.tail_lines:
                     tail_text = "\n".join(esc(line) for line in lr.tail_lines)
                     body.append(

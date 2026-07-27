@@ -62,6 +62,16 @@
 # See also params.example.yaml - lets you supply version/previous_version/
 #           expected_date/modified_date/tail_lines/servers/html/deployment in
 #           one file (via --params) instead of typing them all as flags.
+#
+# ignorable_errors: optional list of rules excusing an error match if a
+#           later line in the log resolves it, e.g. a transient
+#           "trying to connect" error that's fine as long as "connected"
+#           shows up afterward. Each entry:
+#             - error: <regex>          - matches the error line to excuse
+#               recovered_by: <regex or list of regex>  - matches a line
+#                 appearing anywhere after it
+#           An excused error still shows up in the report (as "ignored"),
+#           it just doesn't fail the log check.
 
 servers:
   prod1: "SRV-PROD-01"
@@ -80,6 +90,13 @@ deployments:
       - "ERROR"
       - "Exception"
       - "FAILED"
+    ignorable_errors:
+      - error: "trying to connect"
+        recovered_by: "connected"
+      - error: "connection reset"
+        recovered_by:
+          - "reconnected"
+          - "connection restored"
     required_paths:
       - "config"                                    # folder -> \\{server}\Apps\MyApp\config
       - name: "Version marker file"

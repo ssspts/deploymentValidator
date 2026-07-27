@@ -4,7 +4,9 @@ Checks two things after a deployment, so you don't have to do it by hand:
 
 1. **Logs** - the log file contains a success line (one of possibly several
    configured success patterns), with none of the configured error patterns
-   showing up after it.
+   showing up after it. An error can be excused via `ignorable_errors` if a
+   later line resolves it (e.g. a transient "trying to connect" that's fine
+   as long as "connected" shows up afterward).
 2. **Apps folder** - a subfolder named after the version number exists under
    the deployment's Apps folder on `\\serverName`, optionally with its
    modification date (day only) matching an expected date. The contents of
@@ -52,6 +54,13 @@ unreachable (e.g. not connected to VPN / `\\serverName` not reachable).
 - `success_pattern` / `error_patterns` are regex, case-insensitive, and each
   can be a single string or a list of strings - use a list to match multiple
   possible success/failure phrasings.
+- `ignorable_errors` excuses a matched error if a later line in the log
+  resolves it - each entry is `{error: <regex>, recovered_by: <regex or list
+  of regex>}`. E.g. an "ERROR: trying to connect" line followed later by a
+  "connected" line won't fail the check; it's still shown in the report as
+  an ignored error, just not counted as a failure. Only lines *after* the
+  error line are checked for the recovery - the config option is regex-only
+  (no CLI/params equivalent, same as `success_pattern`/`error_patterns`).
 - The folder check looks for an exact match: `apps_folder/<version>`.
 - `--expected-date YYYY-MM-DD` (or `expected_mod_date` in config.yaml)
   validates the version folder's modification date (day only, time is
