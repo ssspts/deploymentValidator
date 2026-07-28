@@ -284,12 +284,17 @@ def check_apps_folder(
     modification date instead of reading it from the filesystem - useful
     when the actual date is already known from elsewhere (e.g. a deployment
     tool) and you'd rather not depend on a stat() call over the network at
-    all. Otherwise, a failure to read the modification date (retried a few
-    times first, since this is prone to transient network hiccups) does NOT
-    fail the whole folder check by itself - it's recorded in
-    `date_check_error`. It only affects `passed` if `expected_date` was
-    actually requested, since then the date requirement can't be confirmed
-    either way.
+    all. Otherwise, the version folder's mtime is read off the same
+    os.scandir() call used to list `apps_folder` where possible - on
+    Windows/SMB shares in particular, a DirEntry's stat() is typically
+    satisfied from data already fetched during that directory enumeration,
+    avoiding a second network round-trip to the target folder specifically.
+    Only if that's unavailable (scandir itself failed, or the cached stat()
+    failed) does it fall back to a direct, retried stat() call. A failure to
+    read the modification date either way does NOT fail the whole folder
+    check by itself - it's recorded in `date_check_error`. It only affects
+    `passed` if `expected_date` was actually requested, since then the date
+    requirement can't be confirmed either way.
     """
     result = FolderCheckResult()
     target = os.path.join(apps_folder, version)
@@ -302,12 +307,23 @@ def check_apps_folder(
             result.error = f"Apps folder not found or unreachable: {apps_folder}"
             return result
 
+        version_entry = None
+        scandir_ok = False
         try:
-            result.parent_contents = sorted(os.listdir(apps_folder))
+            with os.scandir(apps_folder) as it:
+                entries = list(it)
+            scandir_ok = True
+            result.parent_contents = sorted(e.name for e in entries)
+            version_entry = next((e for e in entries if e.name == version), None)
         except OSError:
             pass  # listing is supplementary info only; don't fail the check over it
 
-        result.version_folder_found = os.path.isdir(target)
+        if scandir_ok:
+            # We already have a definitive listing - trust it instead of a
+            # separate os.path.isdir(target) network round-trip.
+            result.version_folder_found = version_entry is not None and version_entry.is_dir()
+        else:
+            result.version_folder_found = os.path.isdir(target)
 
         if result.version_folder_found:
             if modified_date_override is not None:
@@ -316,13 +332,23 @@ def check_apps_folder(
                 if result.expected_date is not None:
                     result.date_matches = result.modified_date == result.expected_date
             else:
-                try:
-                    result.modified_date = datetime.fromtimestamp(_getmtime_with_retry(target)).date()
+                mtime = None
+                if version_entry is not None:
+                    try:
+                        mtime = version_entry.stat().st_mtime
+                    except OSError:
+                        mtime = None
+                if mtime is None:
+                    try:
+                        mtime = _getmtime_with_retry(target)
+                    except OSError as e:
+                        result.date_check_error = f"Could not read modification date after retries (transient network issue?): {e}"
+
+                if mtime is not None:
+                    result.modified_date = datetime.fromtimestamp(mtime).date()
                     result.modified_date_source = "filesystem"
                     if result.expected_date is not None:
                         result.date_matches = result.modified_date == result.expected_date
-                except OSError as e:
-                    result.date_check_error = f"Could not read modification date after retries (transient network issue?): {e}"
 
             try:
                 result.current_folder_contents = sorted(os.listdir(target))
